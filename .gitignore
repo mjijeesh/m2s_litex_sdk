@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+*.elf
+*.bin
+*.hex
+*.lst
+*.map
+*.ppd
+*.pro
+*.log
+libero_prj/

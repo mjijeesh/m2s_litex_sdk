@@ -1,0 +1,87 @@
+"""
+litex_sf2/platforms/m2s_creative.py — Future Electronics SmartFusion2 Creative Board Platform.
+
+Target Silicon : M2S025-1VF256 (Libero die `PA4M2500_N`, 256-ball VF256 BGA)
+All board peripherals are exposed directly as FPGA fabric pins so LiteX soft IP
+(`UART`, `LedChaser`, `GPIOIn`, `GPIOOut`, `SPIMaster`, `I2CMaster`, `PWM`) can
+claim them without any hard MSS peripheral pin multiplexing or clock divider ambiguity.
+"""
+from litex.build.generic_platform import IOStandard, Pins, Subsignal
+from litex.build.microsemi import MicrosemiPlatform
+
+# Verified VF256 ball assignments from the SmartFusion2 Creative Board schematic & PDCs
+_io = [
+    # 50 MHz on-board crystal oscillator routed to hardwired FCCC CLK0_PAD
+    ("clk50", 0, Pins("H16"), IOStandard("LVCMOS33")),
+
+    # Dedicated active-low silicon reset button (SW1 -> SYSRESET macro)
+    # Note: Automatically stripped from `*_io.pdc` before Libero Place-and-Route.
+    ("devrst_n", 0, Pins("DEVRST_N")),
+
+    # FTDI FT2232H Channel B USB-UART bridge -> LiteX Soft UART (`serial`)
+    #   G3 = FPGA TX -> FTDI RXD
+    #   H3 = FPGA RX <- FTDI TXD
+    ("serial", 0,
+        Subsignal("tx", Pins("G3")),
+        Subsignal("rx", Pins("H3")),
+        IOStandard("LVCMOS33"),
+    ),
+
+    # Dual bi-color user LEDs (LED1 Green/Red, LED2 Green/Red)
+    ("user_led", 0, Pins("J16"), IOStandard("LVCMOS33")),
+    ("user_led", 1, Pins("K16"), IOStandard("LVCMOS33")),
+    ("user_led", 2, Pins("M16"), IOStandard("LVCMOS33")),
+    ("user_led", 3, Pins("N16"), IOStandard("LVCMOS33")),
+
+    # User pushbuttons (SW2 = H12, SW3 = H13)
+    ("user_btn", 0, Pins("H12"), IOStandard("LVCMOS33")),
+    ("user_btn", 1, Pins("H13"), IOStandard("LVCMOS33")),
+
+    # On-board 64-Mbit SST26VF064B SPI Serial Flash (routed to LiteX soft SPI)
+    ("spiflash", 0,
+        Subsignal("cs_n",   Pins("J12")),
+        Subsignal("clk",    Pins("J14")),
+        Subsignal("mosi",   Pins("K12")),
+        Subsignal("miso",   Pins("J13")),
+        Subsignal("hold_n", Pins("G16")),
+        IOStandard("LVCMOS33"),
+    ),
+
+    # mikroBUS expansion socket (SPI, I2C, and INT/RST/PWM lines)
+    ("mikrobus_spi", 0,
+        Subsignal("cs_n", Pins("T12")),
+        Subsignal("miso", Pins("T13")),
+        Subsignal("mosi", Pins("R13")),
+        Subsignal("clk",  Pins("R12")),
+        IOStandard("LVCMOS33"),
+    ),
+    ("mikrobus_i2c", 0,
+        Subsignal("scl", Pins("T7")),
+        Subsignal("sda", Pins("R6")),
+        IOStandard("LVCMOS33"),
+    ),
+    ("mikrobus_int", 0, Pins("R9"), IOStandard("LVCMOS33")),
+
+    # PMOD 6-pin header (D0..D3)
+    ("pmod_gpio", 0, Pins("L11 L14 N14 M15"), IOStandard("LVCMOS33")),
+
+    # Arduino / Display-Touch shield header (SPI & PWM backlight pin)
+    ("arduino_spi", 0,
+        Subsignal("clk",  Pins("P13")),
+        Subsignal("mosi", Pins("P10")),
+        Subsignal("miso", Pins("P12")),
+        Subsignal("cs_n", Pins("N10")),
+        IOStandard("LVCMOS33"),
+    ),
+    ("arduino_pwm", 0, Pins("M10"), IOStandard("LVCMOS33")),
+]
+
+
+class Platform(MicrosemiPlatform):
+    """LiteX Microsemi/Libero SoC platform for the SmartFusion2 Creative Board."""
+    default_clk_name   = "clk50"
+    default_clk_period = 1e9 / 50e6
+
+    def __init__(self, toolchain: str = "libero_soc"):
+        """Initialize M2S025-1VF256 platform with Libero SoC toolchain support."""
+        super().__init__("M2S025-1VF256", _io, connectors=[], toolchain=toolchain)

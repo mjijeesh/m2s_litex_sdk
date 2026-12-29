@@ -1,0 +1,30 @@
+# ==============================================================================
+# Reference Pin Constraints — Future Electronics SmartFusion2 Creative Board
+# Device: M2S025-1VF256 (VF256 Package)
+# Note  : Active constraints are generated automatically by LiteX from
+#         `litex_sf2/platforms/m2s_creative.py`.
+# ==============================================================================
+
+# 50 MHz Crystal Oscillator (Hardwired FCCC CLK0_PAD)
+set_io clk50          -pinname H16 -fixed yes -iostd LVCMOS33
+
+# FTDI FT2232H USB-UART0 Bridge (LiteX Soft UART `serial`)
+set_io serial_tx      -pinname G3  -fixed yes -iostd LVCMOS33
+set_io serial_rx      -pinname H3  -fixed yes -iostd LVCMOS33
+
+# User Bi-Color LEDs (LED1 Green/Red, LED2 Green/Red)
+set_io user_led0      -pinname J16 -fixed yes -iostd LVCMOS33
+set_io user_led1      -pinname K16 -fixed yes -iostd LVCMOS33
+set_io user_led2      -pinname M16 -fixed yes -iostd LVCMOS33
+set_io user_led3      -pinname N16 -fixed yes -iostd LVCMOS33
+
+# User Pushbuttons (SW2, SW3)
+set_io user_btn0      -pinname H12 -fixed yes -iostd LVCMOS33
+set_io user_btn1      -pinname H13 -fixed yes -iostd LVCMOS33
+
+# On-Board 64-Mbit SST26VF064B SPI Flash
+set_io spiflash_cs_n   -pinname J12 -fixed yes -iostd LVCMOS33
+set_io spiflash_clk    -pinname J14 -fixed yes -iostd LVCMOS33
+set_io spiflash_mosi   -pinname K12 -fixed yes -iostd LVCMOS33
+set_io spiflash_miso   -pinname J13 -fixed yes -iostd LVCMOS33
+set_io spiflash_hold_n -pinname G16 -fixed yes -iostd LVCMOS33
