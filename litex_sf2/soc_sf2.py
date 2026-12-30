@@ -125,6 +125,22 @@ class SmartFusion2SoC(SoCCore):
                     linker=True,
                 ),
             )
+        if mss_cfg.with_mddr and "ddr2" not in self.bus.regions:
+         ddr2_size = mss_cfg.mddr_size_mb * 1024 * 1024
+         self.bus.add_region(
+             "ddr2",
+             SoCRegion(
+                 origin=self.cpu.mem_map["ddr2"],
+                 size=ddr2_size,
+                 mode="rwx",
+                 cached=True,
+                 linker=False,
+             ),
+         )
+         self.add_constant("WITH_MDDR", 1)
+         self.add_constant("DDR2_BASE", self.cpu.mem_map["ddr2"])
+         self.add_constant("DDR2_SIZE", ddr2_size)
+
 
         # Configure polled UART console & fast 2 KB power-on eSRAM sanity check in BIOS
         if use_uart_polling:
@@ -151,6 +167,14 @@ def clean_dedicated_pdc_pins(output_dir: str) -> None:
         lines = pdc_path.read_text(encoding="utf-8").splitlines()
         kept = [ln for ln in lines if "-pinname DEVRST_N" not in ln]
         pdc_path.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+
+    for pdc_path in gw_dir.glob("*_io.pdc"):
+     lines = pdc_path.read_text(encoding="utf-8").splitlines()
+     kept = [
+         ln for ln in lines
+         if "-pinname DEVRST_N" not in ln and "{mddr_" not in ln
+     ]
+     pdc_path.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
 
 
 def run_libero_flow(

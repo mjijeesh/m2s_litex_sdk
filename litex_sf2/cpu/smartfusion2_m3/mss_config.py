@@ -1,27 +1,5 @@
 """
 litex_sf2/cpu/smartfusion2_m3/mss_config.py — Bare-Minimum MSS & Clock/Reset Tcl Generator.
-
-This module generates deterministic Libero SoC 2025.2 Tcl procedures that instantiate:
-  1. `sf2_clk_rst` : A scalar-port SmartDesign containing:
-       - `FAB_CCC_0`    (FCCC PLL locking onto the 50 MHz board crystal on `CLK0_PAD`)
-       - `FABOSC_0`     (On-chip 50 MHz RC oscillator required by `CoreResetP`)
-       - `SYSRESET_POR` (Dedicated `DEVRST_N` silicon power-on-reset macro)
-       - `CORERESETP_0` (Microchip reset sequencer coordinating PLL lock & MSS readiness)
-  2. `m3_sys_MSS`  : A bare `Actel:SmartFusion2MSS:MSS:1.1.500` component with:
-       - Hard ARM Cortex-M3 (`CM3`), 256 KB `eNVM`, and 64 KB `eSRAM`
-       - `FIC32_0` 32-bit AHB-Lite Master enabled (`0x30000000` & `0x50000000` fabric apertures)
-       - `MSS_INT_F2M[15:0]` fabric-to-MSS interrupt controller inputs enabled
-       - ALL hard MSS peripherals (`MMUART_0/1`, `SPI_0/1`, `I2C_0/1`, `CAN`, `GPIO`,
-         `MAC`, `MDDR`, `USB`, `RTC`, `WATCHDOG`, `DMA`) explicitly disabled so LiteX
-         soft IP handles all board I/O with deterministic fabric clocking.
-
-Clock-Tree Architecture (Critical Hardware Detail):
-  Inside `m3_sys_MSS`, SmartFusion2's internal `MSS_CCC` requires its input reference
-  pin (`MCCC_CLK_BASE`) to match the lowest enabled MSS/FIC clock frequency (`FIC_0_CLK`,
-  e.g. 50 MHz), and uses an internal multiplier to run the Cortex-M3 at `mss_clk_mhz`
-  (e.g. 100 MHz, `FIC32_0_DIVISOR = 2`). Accordingly, `FAB_CCC_0` drives a single
-  phase-aligned 50 MHz global clock (`GL0`) to `MCCC_CLK_BASE`, `CORERESETP_0:CLK_BASE`,
-  and `FIC_0_CLK` (LiteX `cd_sys.clk`).
 """
 from dataclasses import asdict, dataclass
 import json
@@ -31,81 +9,73 @@ from typing import Dict
 
 @dataclass
 class MSSMinimalConfig:
-    """
-    Configuration dataclass holding clock, memory, and eNVM parameters for the
-    SmartFusion2 Hard Cortex-M3 + FIC_0 subsystem.
-    """
     board_name: str = "m2s_creative"
     device: str = "M2S025-1VF256"
     libero_pa4_die: str = "PA4M2500_N"
     die: str = "M2S025"
     package: str = "vf256"
 
-    # On-chip non-volatile and volatile memory capacities for M2S025
     envm_kb: int = 256
     esram_kb: int = 64
 
-    # Clock frequencies in MHz
-    board_clk_mhz: float = 50.0   # External crystal feeding hardwired CLK0_PAD (H16)
-    mss_clk_mhz: float = 100.0    # Hard ARM Cortex-M3 core clock (M3_CLK)
-    fic0_clk_mhz: float = 50.0    # LiteX fabric sys_clk & FIC_0 synchronous bridge clock
+    board_clk_mhz: float = 50.0
+    mss_clk_mhz: float = 100.0
+    fic0_clk_mhz: float = 50.0
 
-    # Boot & eNVM options
     envm_remap_base: str = "0x00000000"
     envm_cfg_file: str = ""
     cache_enabled: bool = False
 
-    def validate(self) -> None:
-        """
-        Validate clock ratios before emitting Verilog or Libero Tcl.
+    with_mddr: bool = False
+    mddr_clk_mult: int = 2        # 100 MHz M3_CLK * 2 = 200 MHz MDDR_CLK
+    mddr_size_mb: int = 64        # 64 MB (512 Mbit x16 DDR2 on Creative Board)
 
-        Raises:
-            ValueError: If `mss_clk_mhz` is lower than `fic0_clk_mhz` or is not an
-                        integer multiple of `fic0_clk_mhz` (required by `FIC32_0_DIVISOR`).
-        """
+    def validate(self) -> None:
         if self.board_clk_mhz <= 0 or self.fic0_clk_mhz <= 0 or self.mss_clk_mhz <= 0:
             raise ValueError("All clock frequencies (board, mss, fic0) must be positive.")
-
         if self.mss_clk_mhz < self.fic0_clk_mhz:
             raise ValueError(
                 f"mss_clk_mhz ({self.mss_clk_mhz} MHz) must be >= fic0_clk_mhz ({self.fic0_clk_mhz} MHz)."
             )
-
         ratio = self.mss_clk_mhz / self.fic0_clk_mhz
         if abs(ratio - round(ratio)) > 1e-3:
             raise ValueError(
                 f"mss_clk_mhz ({self.mss_clk_mhz} MHz) must be an integer multiple of "
                 f"fic0_clk_mhz ({self.fic0_clk_mhz} MHz)."
             )
+        if self.with_mddr:
+            if self.mddr_clk_mult not in (1, 2, 3, 4):
+                raise ValueError(f"mddr_clk_mult ({self.mddr_clk_mult}) must be in (1, 2, 3, 4).")
+            if self.mddr_size_mb <= 0:
+                raise ValueError(f"mddr_size_mb ({self.mddr_size_mb}) must be positive.")
 
     def to_tcl(
         self,
         clk_sd_name: str = "sf2_clk_rst",
         mss_component_name: str = "m3_sys_MSS",
     ) -> str:
-        """
-        Render the complete Libero SoC 2025.2 Tcl script defining `litex_create_clk_rst`
-        and `litex_create_mss`.
-
-        Args:
-            clk_sd_name: Name of the Clock & Reset SmartDesign module.
-            mss_component_name: Name of the SmartFusion2 MSS IP component.
-
-        Returns:
-            Complete Tcl script text ready to be sourced by `libero/build_libero_project.tcl`.
-        """
         self.validate()
         in_mhz = int(round(self.board_clk_mhz))
         fclk_int = int(round(self.mss_clk_mhz))
         fic0_int = int(round(self.fic0_clk_mhz))
         fic0_div = max(1, int(round(self.mss_clk_mhz / self.fic0_clk_mhz)))
+        mddr_mult = self.mddr_clk_mult if self.with_mddr else 1
+        mddr_int = 1 if self.with_mddr else 0
+
+        disabled_periphs = [
+            "MMUART_0", "MMUART_1", "SPI_0", "SPI_1", "I2C_0", "I2C_1",
+            "CAN", "GPIO", "MAC", "USB", "RTC", "WATCHDOG", "DMA",
+        ]
+        if not self.with_mddr:
+            disabled_periphs.insert(9, "MDDR")
 
         lines = [
             "# ============================================================================",
-            "# Auto-Generated SmartFusion2 Minimal Cortex-M3 + FIC_0 Configuration (v1.00)",
+            "# Auto-Generated SmartFusion2 Minimal Cortex-M3 + FIC_0 Configuration (v1.05)",
             f"# Board  : {self.board_name}",
             f"# Device : {self.device} (Die: {self.die} / Libero PA4: {self.libero_pa4_die})",
             f"# Clocks : CLK0_PAD={in_mhz} MHz | M3_CLK={fclk_int} MHz | FIC_0/sys_clk={fic0_int} MHz",
+            f"# MDDR   : {'ENABLED (DDR2 x16, mult=' + str(mddr_mult) + ')' if self.with_mddr else 'DISABLED'}",
             "# ============================================================================",
             f'set LITEX_BOARD_NAME "{self.board_name}"',
             f'set LITEX_DEVICE "{self.device}"',
@@ -117,140 +87,139 @@ class MSSMinimalConfig:
             f"set LITEX_FIC0_CLK_MHZ {fic0_int}",
             f"set LITEX_ENVM_KB {self.envm_kb}",
             f'set LITEX_ENVM_CFG "{self.envm_cfg_file}"',
+            f"set LITEX_WITH_MDDR {mddr_int}",
+            f"set LITEX_MDDR_CLK_MULT {mddr_mult}",
             "",
-            "# ----------------------------------------------------------------------------",
-            "# Procedure 1: litex_create_clk_rst",
-            "# Builds the scalar-only Clock & Reset SmartDesign:",
-            "#   - FAB_CCC_0    : PLL locks to 50 MHz CLK0_PAD (H16) and outputs a single",
-            "#                    50 MHz GL0 feeding MCCC_CLK_BASE, CoreResetP, and FIC_0_CLK.",
-            "#   - CORERESETP_0 : Coordinates power-on reset release (MSS_READY / INIT_DONE).",
-            "#   - FABOSC_0     : Internal 25/50 MHz RC oscillator driving CoreResetP state machine.",
-            "#   - SYSRESET_POR : Connects dedicated DEVRST_N pad (SW1) to CoreResetP.",
-            "# ----------------------------------------------------------------------------",
-            f'proc litex_create_clk_rst {{ {{sd_name "{clk_sd_name}"}} }} {{',
-            "    global LITEX_BOARD_CLK_MHZ LITEX_FIC0_CLK_MHZ",
-            "",
-            "    # 1A. Configure Fabric CCC PLL (GL0 = FIC_0_CLK_MHZ = MCCC_CLK_BASE)",
-            "    create_and_configure_core -core_vlnv {Actel:SgCore:FCCC:2.0.201} -component_name {FAB_CCC_0} -params [list \\",
-            '        "CLK0_IS_USED:false" \\',
-            '        "CLK0_PAD_IS_USED:true" \\',
-            '        "GL0_IN_0_SRC:PLL" \\',
-            '        "GL0_IS_USED:true" \\',
-            '        "GL0_OUT_0_FREQ:${LITEX_FIC0_CLK_MHZ}" \\',
-            '        "GL1_IS_USED:false" \\',
-            '        "PLL_IN_FREQ:${LITEX_BOARD_CLK_MHZ}" \\',
-            '        "PLL_IN_SRC:IO_HARDWIRED_0" \\',
-            '        "PLL_IS_USED:true" ]',
-            "",
-            "    # 1B. Create SmartDesign container and declare scalar top-level ports",
-            "    create_smartdesign -sd_name ${sd_name}",
-            "    auto_promote_pad_pins -promote_all 0",
-            "",
-            "    sd_create_scalar_port -sd_name ${sd_name} -port_name {CLK0_PAD}             -port_direction {IN}  -port_is_pad {1}",
-            "    sd_create_scalar_port -sd_name ${sd_name} -port_name {DEVRST_N}             -port_direction {IN}  -port_is_pad {1}",
-            "    sd_create_scalar_port -sd_name ${sd_name} -port_name {FAB_RESET_N}          -port_direction {IN}",
-            "    sd_create_scalar_port -sd_name ${sd_name} -port_name {MSS_RESET_N_M2F}      -port_direction {IN}",
-            "    sd_create_scalar_port -sd_name ${sd_name} -port_name {MCCC_CLK_BASE}        -port_direction {OUT}",
-            "    sd_create_scalar_port -sd_name ${sd_name} -port_name {FIC_0_CLK}            -port_direction {OUT}",
-            "    sd_create_scalar_port -sd_name ${sd_name} -port_name {PLL_LOCK}             -port_direction {OUT}",
-            "    sd_create_scalar_port -sd_name ${sd_name} -port_name {MSS_RESET_N_F2M}      -port_direction {OUT}",
-            "    sd_create_scalar_port -sd_name ${sd_name} -port_name {FIC_2_APB_M_PRESET_N} -port_direction {IN}",
-            "    sd_create_scalar_port -sd_name ${sd_name} -port_name {MSS_READY}            -port_direction {OUT}",
-            "    sd_create_scalar_port -sd_name ${sd_name} -port_name {INIT_DONE}            -port_direction {OUT}",
-            "    sd_create_scalar_port -sd_name ${sd_name} -port_name {POWER_ON_RESET_N}     -port_direction {OUT}",
-            "",
-            "    # 1C. Instantiate FCCC, CoreResetP, RC Oscillator, and SYSRESET macro",
-            "    sd_instantiate_component -sd_name ${sd_name} -component_name {FAB_CCC_0} -instance_name {CCC_0}",
-            "",
-            "    sd_instantiate_core -sd_name ${sd_name} -core_vlnv {Actel:DirectCore:CoreResetP:7.1.100} -instance_name {CORERESETP_0}",
-            "    sd_configure_core_instance -sd_name ${sd_name} -instance_name {CORERESETP_0} -params [list \\",
-            '        "DDR_WAIT:200" \\',
-            '        "DEVICE_090:0" \\',
-            '        "DEVICE_VOLTAGE:2" \\',
-            '        "ENABLE_SOFT_RESETS:false" \\',
-            '        "EXT_RESET_CFG:0" \\',
-            '        "FDDR_IN_USE:false" \\',
-            '        "MDDR_IN_USE:false" \\',
-            '        "SDIF0_IN_USE:false" \\',
-            '        "SDIF0_PCIE:false" \\',
-            '        "SDIF0_PCIE_HOTRESET:true" \\',
-            '        "SDIF0_PCIE_L2P2:true" \\',
-            '        "SDIF1_IN_USE:false" \\',
-            '        "SDIF1_PCIE:false" \\',
-            '        "SDIF1_PCIE_HOTRESET:true" \\',
-            '        "SDIF1_PCIE_L2P2:true" \\',
-            '        "SDIF2_IN_USE:false" \\',
-            '        "SDIF2_PCIE:false" \\',
-            '        "SDIF2_PCIE_HOTRESET:true" \\',
-            '        "SDIF2_PCIE_L2P2:true" \\',
-            '        "SDIF3_IN_USE:false" \\',
-            '        "SDIF3_PCIE:false" \\',
-            '        "SDIF3_PCIE_HOTRESET:true" \\',
-            '        "SDIF3_PCIE_L2P2:true" ] -validate_rules 0',
-            "    sd_save_core_instance_config -sd_name ${sd_name} -instance_name {CORERESETP_0}",
-            "    sd_mark_pins_unused -sd_name ${sd_name} -pin_names {CORERESETP_0:M3_RESET_N}",
-            "    sd_connect_pins_to_constant -sd_name ${sd_name} -pin_names {CORERESETP_0:CONFIG1_DONE} -value {VCC}",
-            "    sd_connect_pins_to_constant -sd_name ${sd_name} -pin_names {CORERESETP_0:CONFIG2_DONE} -value {VCC}",
-            "",
-            "    sd_instantiate_core -sd_name ${sd_name} -core_vlnv {Actel:SgCore:OSC:2.0.101} -instance_name {FABOSC_0}",
-            "    sd_configure_core_instance -sd_name ${sd_name} -instance_name {FABOSC_0} -params { \\",
-            '        "FAMILY:19" \\',
-            '        "PARAM_IS_FALSE:false" \\',
-            '        "RCOSC_1MHZ_DRIVES_CCC:0" \\',
-            '        "RCOSC_1MHZ_DRIVES_FAB:0" \\',
-            '        "RCOSC_1MHZ_IS_USED:0" \\',
-            '        "RCOSC_25_50MHZ_DRIVES_CCC:0" \\',
-            '        "RCOSC_25_50MHZ_DRIVES_FAB:1" \\',
-            '        "RCOSC_25_50MHZ_IS_USED:1" \\',
-            '        "VOLTAGE_IS_1_2:true" \\',
-            '        "XTLOSC_DRIVES_CCC:0" \\',
-            '        "XTLOSC_DRIVES_FAB:0" \\',
-            '        "XTLOSC_FREQ:0.0" \\',
-            '        "XTLOSC_IS_USED:0" \\',
-            '        "XTLOSC_SRC:CRYSTAL" } -validate_rules 0',
-            "    sd_save_core_instance_config -sd_name ${sd_name} -instance_name {FABOSC_0}",
-            "",
-            "    sd_instantiate_macro -sd_name ${sd_name} -macro_name {SYSRESET} -instance_name {SYSRESET_POR}",
-            "",
-            "    # 1D. Connect clock and reset nets (single GL0 global clock -> zero phase skew)",
-            '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CCC_0:CLK0_PAD" "CLK0_PAD"}',
-            '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CCC_0:GL0" "CORERESETP_0:CLK_BASE" "MCCC_CLK_BASE" "FIC_0_CLK"}',
-            '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CCC_0:LOCK" "PLL_LOCK"}',
-            '    sd_connect_pins -sd_name ${sd_name} -pin_names {"DEVRST_N" "SYSRESET_POR:DEVRST_N"}',
-            '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:POWER_ON_RESET_N" "POWER_ON_RESET_N" "SYSRESET_POR:POWER_ON_RESET_N"}',
-            '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:RCOSC_25_50MHZ" "FABOSC_0:RCOSC_25_50MHZ_O2F"}',
-            '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:FAB_RESET_N" "FAB_RESET_N"}',
-            '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:RESET_N_M2F" "MSS_RESET_N_M2F"}',
-            '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:RESET_N_F2M" "MSS_RESET_N_F2M"}',
-            '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:FIC_2_APB_M_PRESET_N" "FIC_2_APB_M_PRESET_N"}',
-            '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:MSS_HPMS_READY" "MSS_READY"}',
-            '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:INIT_DONE" "INIT_DONE"}',
-            "",
-            "    auto_promote_pad_pins -promote_all 1",
-            "    save_smartdesign -sd_name ${sd_name}",
-            "    generate_component -component_name ${sd_name}",
-            "}",
-            "",
-            "# ----------------------------------------------------------------------------",
-            "# Procedure 2: litex_create_mss",
-            "# Configures the bare Hard Cortex-M3 MSS component:",
-            "#   - MSS_CCC : Multiplies 50 MHz CLK_BASE -> 100 MHz M3_CLK; divides FIC32_0",
-            "#               back to 50 MHz so FIC_0 runs 1:1 with LiteX sys_clk.",
-            "#   - FIC32_0 : 32-bit AHB-Lite Master enabled (Regions 0 & 1).",
-            "#   - INTR    : Fabric-to-MSS interrupts MSS_INT_F2M[15:0] enabled.",
-            "#   - SWITCH  : Remaps 256 KB eNVM to Cortex-M3 boot address 0x00000000.",
-            "#   - ALL hard MSS peripherals disabled (LiteX soft peripherals used instead).",
-            "# ----------------------------------------------------------------------------",
+        ]
+
+        # ------------------------------------------------------------------
+        # Procedure 1: litex_create_clk_rst
+        # When MDDR is enabled, defer SmartDesign creation until after
+        # m3_sys_MSS exists so m3_sys_MSS can be instantiated inside it and
+        # wired to CoreConfigP via native SmartDesign Bus Interfaces (BIFs).
+        # ------------------------------------------------------------------
+        if self.with_mddr:
+            lines += [
+                f'proc litex_create_clk_rst {{ {{sd_name "{clk_sd_name}"}} }} {{',
+                '    puts "INFO: MDDR mode active — deferring ${sd_name} creation until after m3_sys_MSS."',
+                "}",
+                "",
+            ]
+        else:
+            lines += [
+                f'proc litex_create_clk_rst {{ {{sd_name "{clk_sd_name}"}} }} {{',
+                "    global LITEX_BOARD_CLK_MHZ LITEX_FIC0_CLK_MHZ",
+                "",
+                "    create_and_configure_core -core_vlnv {Actel:SgCore:FCCC:2.0.201} -component_name {FAB_CCC_0} -params [list \\",
+                '        "CLK0_IS_USED:false" \\',
+                '        "CLK0_PAD_IS_USED:true" \\',
+                '        "GL0_IN_0_SRC:PLL" \\',
+                '        "GL0_IS_USED:true" \\',
+                '        "GL0_OUT_0_FREQ:${LITEX_FIC0_CLK_MHZ}" \\',
+                '        "GL1_IS_USED:false" \\',
+                '        "PLL_IN_FREQ:${LITEX_BOARD_CLK_MHZ}" \\',
+                '        "PLL_IN_SRC:IO_HARDWIRED_0" \\',
+                '        "PLL_IS_USED:true" ]',
+                "",
+                "    create_smartdesign -sd_name ${sd_name}",
+                "    auto_promote_pad_pins -promote_all 0",
+                "",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {CLK0_PAD}             -port_direction {IN}  -port_is_pad {1}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {DEVRST_N}             -port_direction {IN}  -port_is_pad {1}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {FAB_RESET_N}          -port_direction {IN}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {MSS_RESET_N_M2F}      -port_direction {IN}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {MCCC_CLK_BASE}        -port_direction {OUT}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {FIC_0_CLK}            -port_direction {OUT}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {PLL_LOCK}             -port_direction {OUT}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {MSS_RESET_N_F2M}      -port_direction {OUT}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {FIC_2_APB_M_PRESET_N} -port_direction {IN}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {MSS_READY}            -port_direction {OUT}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {INIT_DONE}            -port_direction {OUT}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {POWER_ON_RESET_N}     -port_direction {OUT}",
+                "",
+                "    sd_instantiate_component -sd_name ${sd_name} -component_name {FAB_CCC_0} -instance_name {CCC_0}",
+                "    sd_instantiate_core -sd_name ${sd_name} -core_vlnv {Actel:DirectCore:CoreResetP:7.1.100} -instance_name {CORERESETP_0}",
+                "    sd_configure_core_instance -sd_name ${sd_name} -instance_name {CORERESETP_0} -params [list \\",
+                '        "DDR_WAIT:200" \\',
+                '        "DEVICE_090:0" \\',
+                '        "DEVICE_VOLTAGE:2" \\',
+                '        "ENABLE_SOFT_RESETS:false" \\',
+                '        "EXT_RESET_CFG:0" \\',
+                '        "FDDR_IN_USE:false" \\',
+                '        "MDDR_IN_USE:false" \\',
+                '        "SDIF0_IN_USE:false" \\',
+                '        "SDIF0_PCIE:false" \\',
+                '        "SDIF0_PCIE_HOTRESET:true" \\',
+                '        "SDIF0_PCIE_L2P2:true" \\',
+                '        "SDIF1_IN_USE:false" \\',
+                '        "SDIF1_PCIE:false" \\',
+                '        "SDIF1_PCIE_HOTRESET:true" \\',
+                '        "SDIF1_PCIE_L2P2:true" \\',
+                '        "SDIF2_IN_USE:false" \\',
+                '        "SDIF2_PCIE:false" \\',
+                '        "SDIF2_PCIE_HOTRESET:true" \\',
+                '        "SDIF2_PCIE_L2P2:true" \\',
+                '        "SDIF3_IN_USE:false" \\',
+                '        "SDIF3_PCIE:false" \\',
+                '        "SDIF3_PCIE_HOTRESET:true" \\',
+                '        "SDIF3_PCIE_L2P2:true" ] -validate_rules 0',
+                "    sd_save_core_instance_config -sd_name ${sd_name} -instance_name {CORERESETP_0}",
+                "    sd_mark_pins_unused -sd_name ${sd_name} -pin_names {CORERESETP_0:M3_RESET_N}",
+                "    sd_connect_pins_to_constant -sd_name ${sd_name} -pin_names {CORERESETP_0:CONFIG1_DONE} -value {VCC}",
+                "    sd_connect_pins_to_constant -sd_name ${sd_name} -pin_names {CORERESETP_0:CONFIG2_DONE} -value {VCC}",
+                "",
+                "    sd_instantiate_core -sd_name ${sd_name} -core_vlnv {Actel:SgCore:OSC:2.0.101} -instance_name {FABOSC_0}",
+                "    sd_configure_core_instance -sd_name ${sd_name} -instance_name {FABOSC_0} -params { \\",
+                '        "FAMILY:19" \\',
+                '        "PARAM_IS_FALSE:false" \\',
+                '        "RCOSC_1MHZ_DRIVES_CCC:0" \\',
+                '        "RCOSC_1MHZ_DRIVES_FAB:0" \\',
+                '        "RCOSC_1MHZ_IS_USED:0" \\',
+                '        "RCOSC_25_50MHZ_DRIVES_CCC:0" \\',
+                '        "RCOSC_25_50MHZ_DRIVES_FAB:1" \\',
+                '        "RCOSC_25_50MHZ_IS_USED:1" \\',
+                '        "VOLTAGE_IS_1_2:true" \\',
+                '        "XTLOSC_DRIVES_CCC:0" \\',
+                '        "XTLOSC_DRIVES_FAB:0" \\',
+                '        "XTLOSC_FREQ:0.0" \\',
+                '        "XTLOSC_IS_USED:0" \\',
+                '        "XTLOSC_SRC:CRYSTAL" } -validate_rules 0',
+                "    sd_save_core_instance_config -sd_name ${sd_name} -instance_name {FABOSC_0}",
+                "    sd_instantiate_macro -sd_name ${sd_name} -macro_name {SYSRESET} -instance_name {SYSRESET_POR}",
+                "",
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CCC_0:CLK0_PAD" "CLK0_PAD"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CCC_0:GL0" "CORERESETP_0:CLK_BASE" "MCCC_CLK_BASE" "FIC_0_CLK"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CCC_0:LOCK" "PLL_LOCK"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"DEVRST_N" "SYSRESET_POR:DEVRST_N"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:POWER_ON_RESET_N" "POWER_ON_RESET_N" "SYSRESET_POR:POWER_ON_RESET_N"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:RCOSC_25_50MHZ" "FABOSC_0:RCOSC_25_50MHZ_O2F"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:FAB_RESET_N" "FAB_RESET_N"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:RESET_N_M2F" "MSS_RESET_N_M2F"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:RESET_N_F2M" "MSS_RESET_N_F2M"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:FIC_2_APB_M_PRESET_N" "FIC_2_APB_M_PRESET_N"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:MSS_HPMS_READY" "MSS_READY"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:INIT_DONE" "INIT_DONE"}',
+                "",
+                "    auto_promote_pad_pins -promote_all 1",
+                "    save_smartdesign -sd_name ${sd_name}",
+                "    generate_component -component_name ${sd_name}",
+                "}",
+                "",
+            ]
+
+        # ------------------------------------------------------------------
+        # Procedure 2: litex_create_mss
+        # ------------------------------------------------------------------
+        lines += [
             f'proc litex_create_mss {{ {{mss_name "{mss_component_name}"}} {{envm_cfg ""}} }} {{',
+            "    global LITEX_BOARD_CLK_MHZ LITEX_FIC0_CLK_MHZ",
             "    create_and_configure_core -core_vlnv {Actel:SmartFusion2MSS:MSS:1.1.500} -component_name ${mss_name} -params {}",
             "",
-            "    # 2A. Instruction Cache Controller",
             "    mss_configure_instance -component_name ${mss_name} -instance_name {CC} -params [list \\",
             f'        "CACHE_ENABLED:{str(self.cache_enabled).lower()}" \\',
             '        "CC_CACHE_REGION:128MB_0001" ]',
             "    mss_save_instance_config -component_name ${mss_name} -instance_name {CC}",
             "",
-            "    # 2B. MSS Internal Clock Conditioning Circuit (REFCLK_FREQ = FIC0_CLK_MHZ)",
             "    mss_configure_instance -component_name ${mss_name} -instance_name {CCC} -params [list \\",
             '        "FAB_PLL_LOCK_EN:false" \\',
             '        "FAB_PLL_LOCK_IS_USED:1" \\',
@@ -262,7 +231,7 @@ class MSSMinimalConfig:
             f'        "FIC32_0_DIVISOR:{fic0_div}" \\',
             '        "FIC32_1_DIVISOR:1" \\',
             '        "MDDR_CLK_FIC64_DIVISOR:1" \\',
-            '        "MDDR_FCLK_MULT:1" \\',
+            f'        "MDDR_FCLK_MULT:{mddr_mult}" \\',
             '        "MPLL_LOCK_COUNT:32" \\',
             '        "MPLL_LOCK_EN:false" \\',
             '        "MPLL_LOCK_IS_USED:false" \\',
@@ -273,16 +242,14 @@ class MSSMinimalConfig:
             '        "REFCLK_SRC:CLK_BASE" ]',
             "    mss_save_instance_config -component_name ${mss_name} -instance_name {CCC}",
             "",
-            "    # 2C. Fabric / Peripherals Configuration Master",
-            "    mss_configure_instance -component_name ${mss_name} -instance_name {CFGM} -params {\\",
-            '        "CFG_FABRIC:1" \\',
-            '        "CFG_MDDR:0" \\',
+            "    mss_configure_instance -component_name ${mss_name} -instance_name {CFGM} -params [list \\",
+            f'        "CFG_FABRIC:{0 if self.with_mddr else 1}" \\',
+            f'        "CFG_MDDR:{mddr_int}" \\',
             '        "MASTER:MSS" \\',
-            '        "MDDR_CONFIG_LOCAL:1" \\',
-            '        "PER2_PADDR_MSB:15" }',
+            f'        "MDDR_CONFIG_LOCAL:{0 if self.with_mddr else 1}" \\',
+            '        "PER2_PADDR_MSB:15" ]',
             "    mss_save_instance_config -component_name ${mss_name} -instance_name {CFGM}",
             "",
-            "    # 2D. Hard ARM Cortex-M3 Core",
             "    mss_configure_instance -component_name ${mss_name} -instance_name {CM3} -params {\\",
             '        "MPU_USED:true" \\',
             '        "RX_EV_USED:false" \\',
@@ -296,7 +263,6 @@ class MSSMinimalConfig:
             '        "TX_EV_USED:false" }',
             "    mss_save_instance_config -component_name ${mss_name} -instance_name {CM3}",
             "",
-            "    # 2E. FIC_0 32-bit AHB-Lite Master Interface -> LiteX Wishbone/CSR Interconnect",
             "    mss_enable_instance -component_name ${mss_name} -instance_name {FIC32_0}",
             "    mss_configure_instance -component_name ${mss_name} -instance_name {FIC32_0} -params [list \\",
             '        "EXPOSE_MASTER_IDENTITY:false" \\',
@@ -314,7 +280,6 @@ class MSSMinimalConfig:
             '        "USE_FAB_REGION_5:false" ]',
             "    mss_save_instance_config -component_name ${mss_name} -instance_name {FIC32_0}",
             "",
-            "    # 2F. Fabric-to-MSS Interrupts (MSS_INT_F2M[15:0]) & Reset Controller",
             "    mss_configure_instance -component_name ${mss_name} -instance_name {INTR} -params {\\",
             '        "CC_INTERRUPT_EN:0x7" \\',
             '        "DDRB_INTERRUPT_EN:0x3FF" \\',
@@ -323,18 +288,99 @@ class MSSMinimalConfig:
             '        "SW_INTERRUPT_EN:0x7F" }',
             "    mss_save_instance_config -component_name ${mss_name} -instance_name {INTR}",
             "",
-            "    mss_configure_instance -component_name ${mss_name} -instance_name {RESET} -params {\\",
-            '        "FAB_M3_RESET_N_USED:false" \\',
+            "    mss_configure_instance -component_name ${mss_name} -instance_name {RESET} -params [list \\",
+            f'        "FAB_M3_RESET_N_USED:{str(self.with_mddr).lower()}" \\',
             '        "FPGA_RESET_N_USED:true" \\',
-            '        "USER_MSS_RESET_N_USED:true" }',
+            '        "USER_MSS_RESET_N_USED:true" ]',
             "    mss_save_instance_config -component_name ${mss_name} -instance_name {RESET}",
             "",
-            "    # 2G. Disable every hard MSS peripheral (UART/SPI/I2C/GPIO/etc. live in LiteX fabric)",
-            "    foreach periph {MMUART_0 MMUART_1 SPI_0 SPI_1 I2C_0 I2C_1 CAN GPIO MAC MDDR USB RTC WATCHDOG DMA} {",
+            f"    foreach periph {{{' '.join(disabled_periphs)}}} {{",
             "        mss_disable_instance -component_name ${mss_name} -instance_name ${periph}",
             "    }",
+        ]
+
+        if self.with_mddr:
+            lines += [
+                "",
+                "    # Enable Hard MDDR Controller (Creative Board DDR2 x16, 13-row/10-col/2-bank)",
+                "    mss_enable_instance -component_name ${mss_name} -instance_name {MDDR}",
+                "    mss_configure_instance -component_name ${mss_name} -instance_name {MDDR} -params {\\",
+                '        "DDRC_ADDR_MAP_BANK_CR:0x99f" \\',
+                '        "DDRC_ADDR_MAP_COL_1_CR:0x3333" \\',
+                '        "DDRC_ADDR_MAP_COL_2_CR:0xffff" \\',
+                '        "DDRC_ADDR_MAP_COL_3_CR:0x3300" \\',
+                '        "DDRC_ADDR_MAP_ROW_1_CR:0x7777" \\',
+                '        "DDRC_ADDR_MAP_ROW_2_CR:0xfff" \\',
+                '        "DDRC_CKE_RSTN_CYCLES_1_CR:0x4200" \\',
+                '        "DDRC_CKE_RSTN_CYCLES_2_CR:0x8" \\',
+                '        "DDRC_DEBUG_CR:0x3300" \\',
+                '        "DDRC_DFI_CTRLUPD_TIME_INTERVAL_CR:0x309" \\',
+                '        "DDRC_DFI_MAX_CTRLUPD_TIMING_CR:0x40" \\',
+                '        "DDRC_DFI_MIN_CTRLUPD_TIMING_CR:0x3" \\',
+                '        "DDRC_DFI_RDDATA_EN_CR:0x4" \\',
+                '        "DDRC_DRAM_BANK_ACT_TIMING_CR:0xd33" \\',
+                '        "DDRC_DRAM_BANK_TIMING_PARAM_CR:0x280" \\',
+                '        "DDRC_DRAM_MR_TIMING_PARAM_CR:0x2" \\',
+                '        "DDRC_DRAM_RAS_TIMING_CR:0x28" \\',
+                '        "DDRC_DRAM_RD_WR_LATENCY_CR:0x65" \\',
+                '        "DDRC_DRAM_RD_WR_PRE_CR:0x1e5" \\',
+                '        "DDRC_DRAM_RD_WR_TRNARND_TIME_CR:0x178" \\',
+                '        "DDRC_DRAM_T_PD_CR:0x23" \\',
+                '        "DDRC_DYN_POWERDOWN_CR:0x2" \\',
+                '        "DDRC_DYN_REFRESH_1_CR:0x1108" \\',
+                '        "DDRC_DYN_REFRESH_2_CR:0x290" \\',
+                '        "DDRC_DYN_SOFT_RESET_ALIAS_CR:0x1" \\',
+                '        "DDRC_HPR_QUEUE_PARAM_1_CR:0x80f8" \\',
+                '        "DDRC_HPR_QUEUE_PARAM_2_CR:0x7" \\',
+                '        "DDRC_INIT_1_CR:0x1" \\',
+                '        "DDRC_INIT_EMR_CR:0x44" \\',
+                '        "DDRC_INIT_MR_CR:0x953" \\',
+                '        "DDRC_LPR_QUEUE_PARAM_1_CR:0x80f8" \\',
+                '        "DDRC_LPR_QUEUE_PARAM_2_CR:0x7" \\',
+                '        "DDRC_MODE_CR:0x1" \\',
+                '        "DDRC_ODT_PARAM_1_CR:0x4" \\',
+                '        "DDRC_PERF_PARAM_1_CR:0x4080" \\',
+                '        "DDRC_PWR_SAVE_1_CR:0x40c" \\',
+                '        "DDRC_WR_QUEUE_PARAM_CR:0x200" \\',
+                '        "DDRC_ZQ_SHORT_INT_REFRESH_MARGIN_1_CR:0x2" \\',
+                '        "DM_WIDTH:1" \\',
+                '        "DQ_ECC_WIDTH:1" \\',
+                '        "DQ_WIDTH:15" \\',
+                '        "DQS_WIDTH:1" \\',
+                '        "MEMORY_ECC:NO" \\',
+                '        "MEMORY_TYPE:DDR2" \\',
+                '        "MEMORY_WIDTH:16" \\',
+                '        "MODE:MODE_DDR" \\',
+                '        "NUMBER_OF_BANK_BITS:2" \\',
+                '        "NUMBER_OF_COLUMN_BITS:10" \\',
+                '        "NUMBER_OF_ROW_BITS:13" \\',
+                '        "PHY_CTRL_SLAVE_RATIO_CR:0x80" \\',
+                '        "PHY_DATA_SLICE_IN_USE_CR:0x3" \\',
+                '        "PHY_DLL_LOCK_DIFF_CR:0xb" \\',
+                '        "PHY_DYN_RESET_CR:0x1" \\',
+                '        "PHY_FIFO_WE_SLAVE_RATIO_1_CR:0x80" \\',
+                '        "PHY_FIFO_WE_SLAVE_RATIO_2_CR:0x2004" \\',
+                '        "PHY_FIFO_WE_SLAVE_RATIO_3_CR:0x100" \\',
+                '        "PHY_FIFO_WE_SLAVE_RATIO_4_CR:0x8" \\',
+                '        "PHY_LOCAL_ODT_CR:0x1" \\',
+                '        "PHY_RD_DQS_SLAVE_RATIO_1_CR:0x4050" \\',
+                '        "PHY_RD_DQS_SLAVE_RATIO_2_CR:0x501" \\',
+                '        "PHY_RD_DQS_SLAVE_RATIO_3_CR:0x5014" \\',
+                '        "PHY_RDC_WE_TO_RE_DELAY_CR:0x3" \\',
+                '        "PHY_USE_FIXED_RE_CR:0x1" \\',
+                '        "PHY_USE_RANK0_DELAYS_CR:0x1" \\',
+                '        "PHY_WR_DATA_SLAVE_RATIO_1_CR:0x50" \\',
+                '        "PHY_WR_DATA_SLAVE_RATIO_2_CR:0x501" \\',
+                '        "PHY_WR_DATA_SLAVE_RATIO_3_CR:0x5010" \\',
+                '        "PHY_WR_DQS_SLAVE_DELAY_1_CR:0x8" \\',
+                '        "PHY_WR_DQS_SLAVE_DELAY_2_CR:0x18" \\',
+                '        "PHY_WR_DQS_SLAVE_FORCE_CR:0x5" \\',
+                '        "PHY_WR_RD_RL_CR:0x43" }',
+                "    mss_save_instance_config -component_name ${mss_name} -instance_name {MDDR}",
+            ]
+
+        lines += [
             "",
-            "    # 2H. AHB Bus Matrix Switch: Map eNVM (256 KB) to Cortex-M3 boot address 0x00000000",
             "    mss_configure_instance -component_name ${mss_name} -instance_name {SWITCH} -params [list \\",
             '        "CORTEXM3_REMAP:ENVM" \\',
             f'        "ENVM_REMAP_BASE_ADDRESS:{self.envm_remap_base}" \\',
@@ -345,9 +391,6 @@ class MSSMinimalConfig:
             '        "ESRAM_MAX_LAT_SW_MAX_LATENCY_ESRAM1:8" ]',
             "    mss_save_instance_config -component_name ${mss_name} -instance_name {SWITCH}",
             "",
-            "    # 2I. Optional eNVM Data Storage Client (embeds LiteX bios.bin or custom hex)",
-            "    #     When envm_cfg is empty (--no-embed-bios), eNVM is omitted from the",
-            "    #     generated bitstream so Libero programs ONLY the FPGA fabric.",
             '    if { $envm_cfg ne "" && [file exists $envm_cfg] } {',
             '        puts "INFO: Configuring eNVM initialization client from: $envm_cfg"',
             "        mss_configure_envm -component_name ${mss_name} -cfg_file $envm_cfg",
@@ -356,15 +399,209 @@ class MSSMinimalConfig:
             "    }",
             "",
             "    generate_component -component_name ${mss_name}",
-            "}",
         ]
+
+        # Build unified sf2_clk_rst SmartDesign containing m3_sys_MSS + CoreConfigP + CoreResetP
+        if self.with_mddr:
+            lines += [
+                "",
+                "    # Build unified sf2_clk_rst SmartDesign (native BIF wiring to CoreConfigP)",
+                f'    set sd_name "{clk_sd_name}"',
+                "    if { [catch { open_smartdesign -sd_name ${sd_name} }] } {",
+                "    create_and_configure_core -core_vlnv {Actel:SgCore:FCCC:2.0.201} -component_name {FAB_CCC_0} -params [list \\",
+                '        "CLK0_IS_USED:false" \\',
+                '        "CLK0_PAD_IS_USED:true" \\',
+                '        "GL0_IN_0_SRC:PLL" \\',
+                '        "GL0_IS_USED:true" \\',
+                '        "GL0_OUT_0_FREQ:${LITEX_FIC0_CLK_MHZ}" \\',
+                '        "GL1_IS_USED:false" \\',
+                '        "PLL_IN_FREQ:${LITEX_BOARD_CLK_MHZ}" \\',
+                '        "PLL_IN_SRC:IO_HARDWIRED_0" \\',
+                '        "PLL_IS_USED:true" ]',
+                "",
+                "    create_smartdesign -sd_name ${sd_name}",
+                "    auto_promote_pad_pins -promote_all 0",
+                "",
+                "    # Scalar & Pad Ports",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {CLK0_PAD}             -port_direction {IN}  -port_is_pad {1}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {DEVRST_N}             -port_direction {IN}  -port_is_pad {1}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {FAB_RESET_N}          -port_direction {IN}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {FIC_0_CLK}            -port_direction {OUT}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {PLL_LOCK}             -port_direction {OUT}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {MSS_READY}            -port_direction {OUT}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {DDR_READY}            -port_direction {OUT}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {INIT_DONE}            -port_direction {OUT}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {POWER_ON_RESET_N}     -port_direction {OUT}",
+                "",
+                "    # FIC_0 AHB-Lite Master & Interrupt Ports -> LiteX Fabric",
+                "    sd_create_bus_port    -sd_name ${sd_name} -port_name {MSS_INT_F2M}          -port_direction {IN}  -port_range {[15:0]}",
+                "    sd_create_bus_port    -sd_name ${sd_name} -port_name {FIC_0_AHB_M_HADDR}    -port_direction {OUT} -port_range {[31:0]}",
+                "    sd_create_bus_port    -sd_name ${sd_name} -port_name {FIC_0_AHB_M_HTRANS}   -port_direction {OUT} -port_range {[1:0]}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {FIC_0_AHB_M_HWRITE}   -port_direction {OUT}",
+                "    sd_create_bus_port    -sd_name ${sd_name} -port_name {FIC_0_AHB_M_HSIZE}    -port_direction {OUT} -port_range {[1:0]}",
+                "    sd_create_bus_port    -sd_name ${sd_name} -port_name {FIC_0_AHB_M_HWDATA}   -port_direction {OUT} -port_range {[31:0]}",
+                "    sd_create_bus_port    -sd_name ${sd_name} -port_name {FIC_0_AHB_M_HRDATA}   -port_direction {IN}  -port_range {[31:0]}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {FIC_0_AHB_M_HREADY}   -port_direction {IN}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {FIC_0_AHB_M_HRESP}    -port_direction {IN}",
+                "",
+                "    # Dedicated MDDR Pad Ports",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {MDDR_DQS_TMATCH_0_IN}  -port_direction {IN}    -port_is_pad {1}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {MDDR_DQS_TMATCH_0_OUT} -port_direction {OUT}   -port_is_pad {1}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {MDDR_CAS_N}            -port_direction {OUT}   -port_is_pad {1}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {MDDR_CKE}              -port_direction {OUT}   -port_is_pad {1}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {MDDR_CLK}              -port_direction {OUT}   -port_is_pad {1}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {MDDR_CLK_N}            -port_direction {OUT}   -port_is_pad {1}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {MDDR_CS_N}             -port_direction {OUT}   -port_is_pad {1}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {MDDR_ODT}              -port_direction {OUT}   -port_is_pad {1}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {MDDR_RAS_N}            -port_direction {OUT}   -port_is_pad {1}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {MDDR_RESET_N}          -port_direction {OUT}   -port_is_pad {1}",
+                "    sd_create_scalar_port -sd_name ${sd_name} -port_name {MDDR_WE_N}             -port_direction {OUT}   -port_is_pad {1}",
+                "    sd_create_bus_port    -sd_name ${sd_name} -port_name {MDDR_ADDR}             -port_direction {OUT}   -port_range {[15:0]} -port_is_pad {1}",
+                "    sd_create_bus_port    -sd_name ${sd_name} -port_name {MDDR_BA}               -port_direction {OUT}   -port_range {[2:0]}  -port_is_pad {1}",
+                "    sd_create_bus_port    -sd_name ${sd_name} -port_name {MDDR_DQ}               -port_direction {INOUT} -port_range {[15:0]} -port_is_pad {1}",
+                "    sd_create_bus_port    -sd_name ${sd_name} -port_name {MDDR_DQS}              -port_direction {INOUT} -port_range {[1:0]}  -port_is_pad {1}",
+                "    sd_create_bus_port    -sd_name ${sd_name} -port_name {MDDR_DQS_N}            -port_direction {INOUT} -port_range {[1:0]}  -port_is_pad {1}",
+                "    sd_create_bus_port    -sd_name ${sd_name} -port_name {MDDR_DM_RDQS}          -port_direction {INOUT} -port_range {[1:0]}  -port_is_pad {1}",
+                "",
+                "    # Instantiate CCC, CoreConfigP, CoreResetP, MSS, OSC, SYSRESET",
+                "    sd_instantiate_component -sd_name ${sd_name} -component_name {FAB_CCC_0} -instance_name {CCC_0}",
+                "    sd_instantiate_component -sd_name ${sd_name} -component_name ${mss_name} -instance_name {MSS_0}",
+                "",
+                "    sd_instantiate_core -sd_name ${sd_name} -core_vlnv {Actel:DirectCore:CoreConfigP:7.1.100} -instance_name {CORECONFIGP_0}",
+                "    sd_configure_core_instance -sd_name ${sd_name} -instance_name {CORECONFIGP_0} -params {\\",
+                '        "DEVICE_090:0" \\',
+                '        "ENABLE_SOFT_RESETS:true" \\',
+                '        "FDDR_IN_USE:false" \\',
+                '        "MDDR_IN_USE:true" \\',
+                '        "SDIF0_IN_USE:false" \\',
+                '        "SDIF0_PCIE:false" \\',
+                '        "SDIF1_IN_USE:false" \\',
+                '        "SDIF1_PCIE:false" \\',
+                '        "SDIF2_IN_USE:false" \\',
+                '        "SDIF2_PCIE:false" \\',
+                '        "SDIF3_IN_USE:false" \\',
+                '        "SDIF3_PCIE:false" } -validate_rules 0',
+                "    sd_save_core_instance_config -sd_name ${sd_name} -instance_name {CORECONFIGP_0}",
+                "",
+                "    sd_instantiate_core -sd_name ${sd_name} -core_vlnv {Actel:DirectCore:CoreResetP:7.1.100} -instance_name {CORERESETP_0}",
+                "    sd_configure_core_instance -sd_name ${sd_name} -instance_name {CORERESETP_0} -params {\\",
+                '        "DDR_WAIT:200" \\',
+                '        "DEVICE_090:0" \\',
+                '        "DEVICE_VOLTAGE:2" \\',
+                '        "ENABLE_SOFT_RESETS:true" \\',
+                '        "EXT_RESET_CFG:0" \\',
+                '        "FDDR_IN_USE:false" \\',
+                '        "MDDR_IN_USE:true" \\',
+                '        "SDIF0_IN_USE:false" \\',
+                '        "SDIF0_PCIE:false" \\',
+                '        "SDIF0_PCIE_HOTRESET:true" \\',
+                '        "SDIF0_PCIE_L2P2:true" \\',
+                '        "SDIF1_IN_USE:false" \\',
+                '        "SDIF1_PCIE:false" \\',
+                '        "SDIF1_PCIE_HOTRESET:true" \\',
+                '        "SDIF1_PCIE_L2P2:true" \\',
+                '        "SDIF2_IN_USE:false" \\',
+                '        "SDIF2_PCIE:false" \\',
+                '        "SDIF2_PCIE_HOTRESET:true" \\',
+                '        "SDIF2_PCIE_L2P2:true" \\',
+                '        "SDIF3_IN_USE:false" \\',
+                '        "SDIF3_PCIE:false" \\',
+                '        "SDIF3_PCIE_HOTRESET:true" \\',
+                '        "SDIF3_PCIE_L2P2:true" } -validate_rules 0',
+                "    sd_save_core_instance_config -sd_name ${sd_name} -instance_name {CORERESETP_0}",
+                "    sd_mark_pins_unused -sd_name ${sd_name} -pin_names {CORERESETP_0:MDDR_DDR_AXI_S_CORE_RESET_N}",
+                "",
+                "    sd_instantiate_core -sd_name ${sd_name} -core_vlnv {Actel:SgCore:OSC:2.0.101} -instance_name {FABOSC_0}",
+                "    sd_configure_core_instance -sd_name ${sd_name} -instance_name {FABOSC_0} -params {\\",
+                '        "FAMILY:19" \\',
+                '        "PARAM_IS_FALSE:false" \\',
+                '        "RCOSC_1MHZ_DRIVES_CCC:0" \\',
+                '        "RCOSC_1MHZ_DRIVES_FAB:0" \\',
+                '        "RCOSC_1MHZ_IS_USED:0" \\',
+                '        "RCOSC_25_50MHZ_DRIVES_CCC:0" \\',
+                '        "RCOSC_25_50MHZ_DRIVES_FAB:1" \\',
+                '        "RCOSC_25_50MHZ_IS_USED:1" \\',
+                '        "VOLTAGE_IS_1_2:true" \\',
+                '        "XTLOSC_DRIVES_CCC:0" \\',
+                '        "XTLOSC_DRIVES_FAB:0" \\',
+                '        "XTLOSC_FREQ:0.0" \\',
+                '        "XTLOSC_IS_USED:0" \\',
+                '        "XTLOSC_SRC:CRYSTAL" } -validate_rules 0',
+                "    sd_save_core_instance_config -sd_name ${sd_name} -instance_name {FABOSC_0}",
+                "    sd_instantiate_macro -sd_name ${sd_name} -macro_name {SYSRESET} -instance_name {SYSRESET_POR}",
+                "",
+                "    # Clock, Reset, CoreConfigP <-> CoreResetP <-> MSS Connections",
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CCC_0:CLK0_PAD" "CLK0_PAD"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CCC_0:GL0" "CORERESETP_0:CLK_BASE" "FIC_0_CLK" "MSS_0:MCCC_CLK_BASE"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CCC_0:LOCK" "PLL_LOCK" "MSS_0:MCCC_CLK_BASE_PLL_LOCK"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORECONFIGP_0:APB_S_PCLK" "MSS_0:MDDR_APB_S_PCLK"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORECONFIGP_0:APB_S_PRESET_N" "MSS_0:MDDR_APB_S_PRESET_N"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORECONFIGP_0:CONFIG1_DONE" "CORERESETP_0:CONFIG1_DONE"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORECONFIGP_0:CONFIG2_DONE" "CORERESETP_0:CONFIG2_DONE"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORECONFIGP_0:FIC_2_APB_M_PCLK" "MSS_0:FIC_2_APB_M_PCLK"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORECONFIGP_0:FIC_2_APB_M_PRESET_N" "CORERESETP_0:FIC_2_APB_M_PRESET_N" "MSS_0:FIC_2_APB_M_PRESET_N"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORECONFIGP_0:INIT_DONE" "CORERESETP_0:INIT_DONE" "INIT_DONE"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORECONFIGP_0:SOFT_EXT_RESET_OUT" "CORERESETP_0:SOFT_EXT_RESET_OUT"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORECONFIGP_0:SOFT_M3_RESET" "CORERESETP_0:SOFT_M3_RESET"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORECONFIGP_0:SOFT_MDDR_DDR_AXI_S_CORE_RESET" "CORERESETP_0:SOFT_MDDR_DDR_AXI_S_CORE_RESET"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORECONFIGP_0:SOFT_RESET_F2M" "CORERESETP_0:SOFT_RESET_F2M"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:DDR_READY" "DDR_READY"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:FAB_RESET_N" "FAB_RESET_N"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:M3_RESET_N" "MSS_0:M3_RESET_N"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:MSS_HPMS_READY" "MSS_READY"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:POWER_ON_RESET_N" "POWER_ON_RESET_N" "SYSRESET_POR:POWER_ON_RESET_N"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:RCOSC_25_50MHZ" "FABOSC_0:RCOSC_25_50MHZ_O2F"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:RESET_N_F2M" "MSS_0:MSS_RESET_N_F2M"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORERESETP_0:RESET_N_M2F" "MSS_0:MSS_RESET_N_M2F"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"DEVRST_N" "SYSRESET_POR:DEVRST_N"}',
+                "",
+                "    # Native SmartDesign Bus Interface Connections",
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORECONFIGP_0:FIC_2_APBmmaster" "MSS_0:FIC_2_APB_MASTER"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"CORECONFIGP_0:MDDR_APBmslave" "MSS_0:MDDR_APB_SLAVE"}',
+                "",
+                "    # FIC_0 AHB-Lite Master & Interrupt Connections",
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"MSS_INT_F2M" "MSS_0:MSS_INT_F2M"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"FIC_0_AHB_M_HADDR" "MSS_0:FIC_0_AHB_M_HADDR"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"FIC_0_AHB_M_HTRANS" "MSS_0:FIC_0_AHB_M_HTRANS"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"FIC_0_AHB_M_HWRITE" "MSS_0:FIC_0_AHB_M_HWRITE"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"FIC_0_AHB_M_HSIZE" "MSS_0:FIC_0_AHB_M_HSIZE"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"FIC_0_AHB_M_HWDATA" "MSS_0:FIC_0_AHB_M_HWDATA"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"FIC_0_AHB_M_HRDATA" "MSS_0:FIC_0_AHB_M_HRDATA"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"FIC_0_AHB_M_HREADY" "MSS_0:FIC_0_AHB_M_HREADY"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"FIC_0_AHB_M_HRESP" "MSS_0:FIC_0_AHB_M_HRESP"}',
+                "",
+                "    # Dedicated MDDR Pad Connections",
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"MDDR_CAS_N" "MSS_0:MDDR_CAS_N"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"MDDR_CKE" "MSS_0:MDDR_CKE"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"MDDR_CLK" "MSS_0:MDDR_CLK"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"MDDR_CLK_N" "MSS_0:MDDR_CLK_N"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"MDDR_CS_N" "MSS_0:MDDR_CS_N"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"MDDR_DQS_TMATCH_0_IN" "MSS_0:MDDR_DQS_TMATCH_0_IN"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"MDDR_DQS_TMATCH_0_OUT" "MSS_0:MDDR_DQS_TMATCH_0_OUT"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"MDDR_ODT" "MSS_0:MDDR_ODT"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"MDDR_RAS_N" "MSS_0:MDDR_RAS_N"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"MDDR_RESET_N" "MSS_0:MDDR_RESET_N"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"MDDR_WE_N" "MSS_0:MDDR_WE_N"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"MDDR_ADDR" "MSS_0:MDDR_ADDR"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"MDDR_BA" "MSS_0:MDDR_BA"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"MDDR_DM_RDQS" "MSS_0:MDDR_DM_RDQS"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"MDDR_DQ" "MSS_0:MDDR_DQ"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"MDDR_DQS" "MSS_0:MDDR_DQS"}',
+                '    sd_connect_pins -sd_name ${sd_name} -pin_names {"MDDR_DQS_N" "MSS_0:MDDR_DQS_N"}',
+                "",
+                "    auto_promote_pad_pins -promote_all 1",
+                "    save_smartdesign -sd_name ${sd_name}",
+                "    generate_component -component_name ${sd_name}",
+                "    } else {",
+             "        save_smartdesign -sd_name ${sd_name}",
+             "        generate_component -component_name ${sd_name}",
+             "    }",
+            ]
+
+        lines.append("}")
         return "\n".join(lines) + "\n"
 
     def save(self, build_dir: Path) -> Dict[str, Path]:
-        """
-        Persist both `litex_mss_config.tcl` (sourced by Libero) and
-        `litex_mss_config.json` (human-readable audit artifact) into `build_dir`.
-        """
         build_dir.mkdir(parents=True, exist_ok=True)
         tcl_file = build_dir / "litex_mss_config.tcl"
         json_file = build_dir / "litex_mss_config.json"

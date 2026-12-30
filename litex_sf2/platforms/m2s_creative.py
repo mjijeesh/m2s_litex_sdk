@@ -118,6 +118,29 @@ _io = [
         IOStandard("LVCMOS33"),
     ),
     ("arduino_pwm", 0, Pins("M10"), IOStandard("LVCMOS33")),
+
+    # Dedicated hardwired DDR2 (16-bit) external pads
+    # Dedicated hardwired MDDR (DDR2 x16) pads on M2S025-1VF256
+    # Note: Automatically stripped from `*_io.pdc` so Libero binds dedicated MDDR balls.
+    ("mddr", 0,
+        Subsignal("addr",             Pins(" ".join(f"MDDR_A{i}" for i in range(16)))),
+        Subsignal("ba",               Pins("MDDR_BA0 MDDR_BA1 MDDR_BA2")),
+        Subsignal("cas_n",            Pins("MDDR_CAS_N")),
+        Subsignal("cke",              Pins("MDDR_CKE")),
+        Subsignal("clk",              Pins("MDDR_CLK")),
+        Subsignal("clk_n",            Pins("MDDR_CLK_N")),
+        Subsignal("cs_n",             Pins("MDDR_CS_N")),
+        Subsignal("odt",              Pins("MDDR_ODT")),
+        Subsignal("ras_n",            Pins("MDDR_RAS_N")),
+        Subsignal("we_n",             Pins("MDDR_WE_N")),
+        Subsignal("dq",               Pins(" ".join(f"MDDR_DQ{i}" for i in range(16)))),
+        Subsignal("dqs_tmatch_0_in",  Pins("MDDR_TMATCH_IN")),
+        Subsignal("dqs_tmatch_0_out", Pins("MDDR_TMATCH_OUT")),
+        Subsignal("dqs",              Pins("MDDR_DQS0 MDDR_DQS1")),
+        Subsignal("dqs_n",            Pins("MDDR_DQS_N0 MDDR_DQS_N1")),
+        Subsignal("dm_rdqs",          Pins("MDDR_DM0 MDDR_DM1")),
+        Subsignal("reset_n",          Pins("MDDR_RESET_N")),
+    ),
 ]
 
 

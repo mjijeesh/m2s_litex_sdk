@@ -27,6 +27,10 @@
 .extern main
 .extern isr
 
+
+
+
+
 /* -----------------------------------------------------------------------------
  * ARMv7-M Exception & Interrupt Vector Table (98 vectors = 392 bytes)
  * ----------------------------------------------------------------------------- */
@@ -121,7 +125,6 @@ _start:
     bhs 4f
     str r3, [r1], #4
     b 3b
-
 4:
     /* Synchronize pipelines, unmask global interrupts, and jump to C `main()` */
     dsb
@@ -130,9 +133,19 @@ _start:
     bl main
 
     /* Park CPU in low-power wait-for-interrupt loop if `main()` ever returns */
+
+
 5:
+    /* Synchronize pipelines, unmask global interrupts, and jump to C `main()` */
+    dsb
+    isb
+    cpsie i
+    bl main
+
+    /* Park CPU in low-power wait-for-interrupt loop if `main()` ever returns */
+6:
     wfi
-    b 5b
+    b 6b
 
 /* -----------------------------------------------------------------------------
  * Fabric Interrupt Trampoline -> Upstream LiteX `isr()`
