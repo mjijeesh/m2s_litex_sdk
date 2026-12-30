@@ -1,6 +1,6 @@
 # LiteX SoC SDK for Microchip SmartFusion2 (`m2s_litex_sdk`)
 
-A LiteX SoC integration and build framework targeting the **Microchip SmartFusion2 M2S025-1VF256 Future Electronics Creative Board**. This SDK pairs the hard **100 MHz ARM Cortex-M3 Microcontroller Subsystem (MSS)** with soft LiteX Wishbone peripherals in the FPGA fabric over the `FIC_0` AHB-Lite bridge, including full memory-mapped and master-mode support for the on-board **64-Mbit SST26VF064B SPI Serial Flash**.
+A LiteX SoC integration and build framework targeting the **Microchip SmartFusion2 M2S025-1VF256 Future Electronics Creative Board**. This SDK pairs the hard **100 MHz ARM Cortex-M3 Microcontroller Subsystem (MSS)** with soft LiteX Wishbone peripherals in the FPGA fabric over the `FIC_0` AHB-Lite bridge, including full memory-mapped and master-mode support for the on-board **64-Mbit SST26VF064B SPI Serial Flash** and opt-in **Execute-In-Place (XIP)** from `0x70020000`.
 
 ---
 
@@ -9,11 +9,12 @@ A LiteX SoC integration and build framework targeting the **Microchip SmartFusio
 * **100 MHz Synchronous MSS & Fabric Architecture:** Runs the hard Cortex-M3 and FPGA Wishbone fabric at a 1:1 synchronous 100 MHz clock (`--sys-clk-freq 100e6`).
 * **Hard MSS Memory Integration:** Executes the LiteX BIOS directly from embedded Non-Volatile Memory (**eNVM**, 256 KiB) and maps **eSRAM** blocks (`main_ram` + `sram`, 64 KiB total) for zero-fabric-BRAM firmware execution.
 * **SST26VF064B SPI Flash Support (`--with-spi-flash`):**
-  * Memory-mapped read aperture (`0x50000000`, 8 MiB) via `FIC_0` Fabric Region 1.
+  * Memory-mapped read aperture (`0x50000000`, 8 MiB) via `FIC_0` Fabric Region 1 in normal mode.
   * `LiteSPIMaster` CSR access for in-system sector/range erase and page programming.
   * Hardware `WP#` (`H14`) and `HOLD#` (`G16`) tie-high logic in 1x SPI mode.
   * Automatic SST26 Global Block-Protection Unlock (`0x98` / `ULBPR` via `SPIFLASH_UNPROTECT`).
-* **Flexible Libero & OpenOCD Programming Modes:** Supports full bitstream builds, bitstream-only programming (`PROGRAM`), eNVM-only client updates (`UPDATE_ENVM`), and fast JTAG eNVM BIOS updates (`--prog-bios`) that preserve FPGA fabric flash cycles.
+* **Opt-In Execute-In-Place (`--with-spi-flash-xip`):** Maps `spiflash` to `0x70000000` (`FIC_0` Region 2, outside ARMv7-M's `XN` Peripheral window) so Cortex-M3 applications can execute `.text` and `.rodata` directly from flash at `0x70020000` while keeping `.data`, `.bss`, `.ramfunc`, and the stack in `MAIN_RAM` (`0x20000000`).
+* **Flexible Libero & OpenOCD Programming Modes:** Supports full bitstream builds, bitstream-only programming (`PROGRAM`), eNVM-only client updates (`UPDATE_ENVM`), and fast JTAG eNVM BIOS updates (`--prog-bios`).
 * **Smart Serialboot & Flash Loader (`mpfs-terminal.py`):** Accepts either `.bin` or `.fbi` firmware images, automatically packs or strips the 8-byte LiteX `[length][crc32]` header as needed, and supports RAM boot, RAM staging (`--no-boot --pack-fbi`), and direct SFL flash programming (`--flash`).
 
 ---
@@ -22,17 +23,22 @@ A LiteX SoC integration and build framework targeting the **Microchip SmartFusio
 
 ```text
 m2s_litex_sdk/
+├── examples/
+│   └── xip_demo/
+│       ├── Makefile                   # Standalone XIP build (no clash with litex_bare_metal_demo)
+│       ├── linker_xip.ld              # Links .text/.rodata @ 0x70020000, .data/.bss @ 0x20000000
+│       └── main.c                     # Standalone XIP test application
 ├── libero/
 │   └── build_libero_project.tcl       # Automated Libero SoC project, synthesis, P&R, eNVM & bitstream script
 ├── litex_sf2/
 │   ├── soc_sf2.py                     # SmartFusion2 SoC wrapper, eNVM generator & Libero/OpenOCD runner
-│   ├── mss_config.py                  # Hard MSS, CCC/PLL (100 MHz), and FIC_0 Tcl configuration generator
+│   ├── mss_config.py                  # Hard MSS, CCC/PLL (100 MHz), and FIC_0 Regions 0-2 Tcl generator
 │   ├── platforms/
 │   │   └── m2s_creative.py            # M2S025-1VF256 Creative Board pin constraints & I/O definitions
 │   └── cpu/
 │       └── smartfusion2_m3/
 │           ├── core.py                # LiteX CPU definition, FIC_0 AHB-to-Wishbone bridge & memory map
-│           ├── crt0.S                 # Cortex-M3 Thumb-2 startup & vector table
+│           ├── crt0.S                 # Cortex-M3 Thumb-2 startup, VTOR relocation & _fdata_rom copy
 │           ├── system.h               # CPU barriers, CSR accessors, MMPTR macro & cdelay() inline loop
 │           └── irq.h                  # Cortex-M3 NVIC / interrupt helpers
 ├── targets/
@@ -45,8 +51,8 @@ m2s_litex_sdk/
 
 ## Prerequisites
 
-1. **Microchip Libero SoC** (tested with Libero SoC v2025.2) with valid Silver/Gold license and **FlashPro5** drivers configured.
-2. **ARM Bare-Metal Toolchain (`arm-none-eabi-gcc`)** (e.g., from Microchip SoftConsole v2021.1+ or xPack GNU Arm Embedded GCC) on your `PATH`.
+1. **Microchip Libero SoC** (tested with Libero SoC v2025.2) with valid license and **FlashPro5** drivers configured.
+2. **ARM Bare-Metal Toolchain (`arm-none-eabi-gcc`)** (e.g., Microchip SoftConsole v2021.1+ or xPack GNU Arm Embedded GCC) on your `PATH`.
 3. **Python 3.10+ & LiteX Environment** (`litex`, `migen`, `litespi`, `meson`, `ninja`, `pyserial`) installed inside a virtual environment (e.g., `litex-env`).
 4. **OpenOCD** *(optional)* with Microsemi/Microchip Cortex-M3 eNVM support if using `--prog-bios`.
 
@@ -68,13 +74,14 @@ pip install -e . --no-build-isolation --no-deps
 | Region | Origin | End | Size | Backing Hardware | Attributes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`ROM`** | `0x0000_0000` | `0x0003_FFFF` | `256 KiB` | Hard MSS eNVM | `RX`, Cached (LiteX BIOS) |
-| **`MAIN_RAM`** | `0x2000_0000` | `0x2000_7FFF` | `32 KiB` | Hard MSS eSRAM0 | `RWX`, Cached (App Execution RAM) |
+| **`MAIN_RAM`** | `0x2000_0000` | `0x2000_7FFF` | `32 KiB` | Hard MSS eSRAM0 | `RWX`, Cached (App RAM / `.data` / `.bss`) |
 | **`SRAM`** | `0x2000_8000` | `0x2000_FFFF` | `32 KiB` | Hard MSS eSRAM1 | `RWX`, Cached (BIOS `.data`/`.bss`/Stack) |
 | **`CSR`** | `0x3000_0000` | `0x3000_FFFF` | `64 KiB` | `FIC_0` Master Window 0 (`io0`) | `RW`, Uncached MMIO CSR Bank |
-| **`SPIFLASH`** | `0x5000_0000` | `0x507F_FFFF` | `8 MiB` | `FIC_0` Master Window 1 | `RX`, Memory-Mapped SST26VF064B |
-| **`FLASH_BOOT_ADDRESS`** | `0x5002_0000` | — | *(Offset `0x20000`)* | SST26VF064B Sector 32+ | `.fbi` Header + Bootable App Image |
+| **`SPIFLASH` (Normal)** | `0x5000_0000` | `0x507F_FFFF` | `8 MiB` | `FIC_0` Master Window 1 | `RX`, Non-XIP (`XN` in ARMv7-M) |
+| **`SPIFLASH` (XIP)** | `0x7000_0000` | `0x707F_FFFF` | `8 MiB` | `FIC_0` Master Window 2 | `RX`, Executable External RAM (`XN=0`) |
+| **`FLASH_BOOT_ADDRESS`** | `0x5002_0000` / `0x7002_0000` | — | *(Offset `0x20000`)* | SST26VF064B Sector 32+ | `.fbi` (RAM boot) or raw `.bin` (XIP) |
 
-> **Note on `FIC_0` Windows:** `0x3000_0000–0x3FFF_FFFF` (`USE_FAB_REGION_0`) and `0x5000_0000–0x5FFF_FFFF` (`USE_FAB_REGION_1`) are distinct 256 MB AHB apertures routed across the 32-bit `FIC_0` bus to LiteX's Wishbone decoder (`0x4000_0000` remains reserved for internal MSS APB peripherals). `0x3000_0000` is registered in `SmartFusion2M3.io_regions` for uncached CSRs, while `0x5000_0000` is kept outside `io_regions` so LiteX allows cached/memory-mapped `LiteSPI` regions.
+> **Why `0x70000000` is Required for XIP:** In the ARMv7-M default memory map, `0x40000000–0x5FFFFFFF` has a hardwired Execute-Never (`XN=1`) attribute, whereas `0x60000000–0x9FFFFFFF` allows instruction fetches. `mss_config.py` enables `USE_FAB_REGION_2:true` (`0x70000000`), and `targets/future_m2s_creative.py` shifts `self.mem_map["spiflash"]` to `0x70000000` only when `--with-spi-flash-xip` is passed.
 
 ### Creative Board Key Pin Assignments (`M2S025-1VF256`)
 
@@ -89,144 +96,98 @@ pip install -e . --no-build-isolation --no-deps
 
 ---
 
-## Upstream LiteX Compatibility Notes (SST26VF064B)
+## XIP Implementation Changes & BIOS Patch
 
-Microchip's **SST26VF064B** powers up with all blocks write-protected in its Block-Protection Register (BPR). Unlike legacy `WRSR` unlocks, SST26 requires the dedicated **Global Block-Protection Unlock (`0x98` / `ULBPR`)** command preceded by `WREN (0x06)`:
+To add XIP without breaking the normal `0x50000000` RAM-shadow (`flashboot`) build:
 
-1. **`liblitespi/spiflash.c`:** Ensure `spiflash_global_unprotect()` is compiled when `#ifdef SPIFLASH_UNPROTECT` is defined and invoked inside `spiflash_erase_range()` and `spiflash_write_stream()` (the Creative target automatically emits `#define SPIFLASH_UNPROTECT 1` in `generated/soc.h`).
-2. **`bios/cmds/cmd_spiflash.c`:** Guard the write/erase command handlers with `#if (defined CSR_SPIFLASH_BASE) && (defined CSR_SPIFLASH_MASTER_CS_ADDR)` if you ever build master-only SPI configurations without a memory-mapped flash aperture.
+1. **`targets/future_m2s_creative.py`:** Adds `with_spi_flash_xip` / `--with-spi-flash-xip`, updates `self.mem_map["spiflash"] = 0x70000000` (not `self.cpu.mem_map`, which is a read-only property), exports `SPIFLASH_XIP_ADDRESS = spiflash_origin + 0x20000`, and pops `sys_clk_freq` from `soc_core_argdict(args)` so `--sys-clk-freq 100e6` is preserved.
+2. **`litex_sf2/cpu/smartfusion2_m3/crt0.S`:** Already relocates `SCB->VTOR` (`0xE000ED08`) to `g_pfnVectors`, skips `.data` copy when `_fdata_rom == _fdata`, and copies `.data` from `_fdata_rom` to `_fdata.._edata`.
+3. **BIOS `cmd_spiflash.c` (outside repo under `/opt/litex/.../bios/cmds/cmd_spiflash.c`):** Includes `<generated/soc.h>`, `<system.h>`, and `<libbase/uart.h>`, and gates `xipboot` behind `#if defined(SPIFLASH_XIP_ADDRESS) && defined(__arm__)`. It validates `MSP` in eSRAM and `Reset_Handler | 1` in the XIP window, disables SysTick and NVIC active/pending interrupts, sets `VTOR`, and branches to `Reset_Handler`.
+4. **Vector-table placement for raw XIP binaries:** Anchor `crt0.o` at offset `0x0` of `.text` in `linker_xip.ld` (`*crt0.o(.text)`). If `.text` starts with Thumb instructions (`08 b5 ...`) instead of `[MSP, Reset_Handler]`, `xipboot` rejects the image.
 
 ---
 
 ## Building & Programming the SoC
 
-### 1. Full Gateware + BIOS Build (100 MHz + SPI Flash)
-
-Generates LiteX Verilog, MSS Tcl configuration, `picolibc`, `liblitespi`, and `bios.bin`, then runs Libero Synthesis, Place-and-Route, Timing Verification, and Bitstream export (`.ppd`):
+### Normal Mode (`0x50000000`, RAM-Shadow `flashboot`)
 
 ```bash
-python3 ./targets/future_m2s_creative.py \
-    --sys-clk-freq 100e6 \
-    --with-spi-flash \
-    --build
+python3 ./targets/future_m2s_creative.py --sys-clk-freq 100e6 --with-spi-flash --build
+python3 ./targets/future_m2s_creative.py --skip-litex-build --libero-mode PROGRAM
 ```
 
-*(Tip: If you modify `system.h` or `spiflash.c` later, clear only `rm -rf build/creative_litex/software/liblitespi build/creative_litex/software/bios` rather than `software/libc` so you don't wait for the 1,047-file `picolibc` Ninja compile to repeat.)*
-
-### 2. Program the Already-Built Bitstream (No Rebuild)
-
-Close any open serial terminal (`mpfs-terminal.py` / `litex_term`), then program both the FPGA fabric and eNVM BIOS from the existing Libero project:
+### XIP Mode (`0x70000000`, Direct Flash Execution + `xipboot`)
 
 ```bash
-python3 ./targets/future_m2s_creative.py \
-    --skip-litex-build \
-    --libero-mode PROGRAM
-```
-
-### 3. Update BIOS Only (Preserve FPGA Flash Cycles)
-
-If you only changed C firmware/BIOS code without altering Verilog gateware:
-
-```bash
-# Regenerate bios.bin (~3 seconds, no Libero synthesis)
 rm -rf build/creative_litex/software/liblitespi build/creative_litex/software/bios
-python3 ./targets/future_m2s_creative.py --sys-clk-freq 100e6 --with-spi-flash
-
-# Option A: Fast eNVM update via OpenOCD
-python3 ./targets/future_m2s_creative.py --skip-litex-build --prog-bios
-
-# Option B: Refresh eNVM client & program via Libero without re-synthesizing
-python3 ./targets/future_m2s_creative.py \
-    --sys-clk-freq 100e6 \
-    --with-spi-flash \
-    --skip-litex-build \
-    --no-libero-clean \
-    --libero-mode UPDATE_ENVM
+python3 ./targets/future_m2s_creative.py --sys-clk-freq 100e6 --with-spi-flash-xip --build
+python3 ./targets/future_m2s_creative.py --skip-litex-build --libero-mode PROGRAM
 ```
 
----
-
-## Verifying SPI Flash in the LiteX BIOS Console
-
-Connect to the board at `115200` baud:
+### BIOS-Only Updates (Preserve FPGA Fabric Flash Cycles)
 
 ```bash
-python3 mpfs-terminal.py /dev/ttyUSB0
-```
-
-Press the reset switch (**DEVRST_N**) and verify the boot log:
-* `CPU: Microchip SmartFusion2 Cortex-M3 (Minimal FIC_0) @ 100MHz`
-* `Initializing sst26vf064b SPI Flash @0x50000000...`
-
-At the `litex>` prompt, you can inspect regions and test erase/write/readback manually:
-
-```text
-litex> mem_list
-litex> flash_erase_range 0x0 0x1000
-litex> mem_write 0x20001000 0xdeadbeef 8
-litex> flash_write 0x0 0x20001000 32
-litex> mem_read 0x50000000 32
+rm -rf build/creative_litex/software/liblitespi build/creative_litex/software/bios
+python3 ./targets/future_m2s_creative.py --sys-clk-freq 100e6 --with-spi-flash-xip
+python3 ./targets/future_m2s_creative.py --skip-litex-build --prog-bios
 ```
 
 ---
 
-## Building & Booting Bare-Metal Firmware from SPI Flash (`0x50020000`)
+## Building & Booting Software
 
-LiteX's `flashboot` reads from `FLASH_BOOT_ADDRESS` (`0x50020000`, flash offset `0x20000`), validates an 8-byte little-endian `.fbi` header (`[uint32_t length][uint32_t crc32]`), copies the application payload to `MAIN_RAM` (`0x20000000`), verifies the CRC32, and jumps to the application.
-
-### Step 1: Compile the Bare-Metal Application (`demo.bin`)
-
-Clean any cached dependency files from prior paths and run `litex_bare_metal_demo`:
+### 1. Normal Bare-Metal Demo (`litex_bare_metal_demo` -> `.fbi` in RAM)
 
 ```bash
 rm -rf demo build_demo demo.bin demo.fbi \
        /opt/litex/litex/litex/soc/software/demo/*.d \
        /opt/litex/litex/litex/soc/software/demo/*.o
-
 litex_bare_metal_demo --build-path=build/creative_litex
 ```
 
-*(Optional: `mpfs-terminal.py` accepts raw `demo.bin` directly and generates the little-endian `.fbi` header automatically in memory, or you can generate `demo.fbi` on disk manually with `python3 -m litex.soc.software.crcfbigen demo.bin -o demo.fbi --little`.)*
+### 2. Standalone XIP Demo (`examples/xip_demo/` -> Direct Execution at `0x70020000`)
 
-### Step 2: Load Firmware to RAM or Program to SST26VF064B
+Build using its own `Makefile` and `linker_xip.ld` so it does not clash with `litex_bare_metal_demo`:
 
-`mpfs-terminal.py` supports three workflows with either `demo.bin` or `demo.fbi`:
-
-#### Workflow A — Direct RAM Boot (Test Before Flashing)
-Loads `demo.bin` (or auto-strips `demo.fbi`) into `0x20000000` and jumps immediately:
 ```bash
-python3 mpfs-terminal.py /dev/ttyUSB0 --kernel demo.bin --serial-boot
+cd ~/git/m2s_litex_sdk/examples/xip_demo
+make clean && make BUILD_DIR=../../build/creative_litex
+xxd -l 16 build/xip_demo.bin
 ```
 
-#### Workflow B — Direct SPI Flash Programming (`--flash`)
-*Requires custom `SFL_CMD_FLASH (0x03)` / `SFL_CMD_DONE (0x04)` support in `bios/boot.c`.* Automatically prepends the 8-byte little-endian `.fbi` header if given `demo.bin` and programs flash offset `0x00020000`:
-```bash
-python3 mpfs-terminal.py /dev/ttyUSB0 --kernel demo.bin --flash --serial-boot
-```
+Confirm bytes `0..3` are `00 80 00 20` (`0x20008000`) and bytes `4..7` end in `02 70` (`0x7002xxxx` with odd LSB).
 
-#### Workflow C — RAM Staging + BIOS `flash_write` (Works with Stock Upstream `boot.c`)
-Uploads `demo.bin` (with an auto-prepended 8-byte `.fbi` header via `--pack-fbi`) or `demo.fbi` into RAM at `0x20001000` without jumping, then prints the exact `flash_erase_range` and `flash_write` commands for your image size:
+Stage raw `xip_demo.bin` into RAM at `0x20001000` **without** `--pack-fbi` (prefer typing `serialboot` after `litex>` appears, or omitting `--serial-boot` if the banner collides with the first characters):
+
 ```bash
+cd ~/git/m2s_litex_sdk
 python3 mpfs-terminal.py /dev/ttyUSB0 \
-    --kernel demo.bin \
+    --kernel examples/xip_demo/build/xip_demo.bin \
     --kernel-adr 0x20001000 \
-    --no-boot \
-    --pack-fbi \
-    --serial-boot
-```
-Then paste the two printed commands at the `litex>` prompt, for example:
-```text
-litex> flash_erase_range 0x20000 0x4000
-litex> flash_write 0x20000 0x20001000 <PRINTED_HEX_SIZE>
+    --no-boot
 ```
 
-### Step 3: Cold-Boot Verification
+At `litex>`, erase, write using the hex size printed by `mpfs-terminal.py`, verify `0x70020000`, and boot:
 
-Test immediate execution from SPI flash at the BIOS prompt:
 ```text
-litex> flashboot
+flash_erase_range 0x20000 0x8000
+flash_write 0x20000 0x20001000 <HEX_SIZE>
+mem_read 0x70020000 16
+xipboot
 ```
-Or open `python3 mpfs-terminal.py /dev/ttyUSB0` with no `--kernel` argument and press **DEVRST_N** on the board. After the ~1-second `serialboot` timeout, the LiteX BIOS automatically falls through to `Booting from flash...`, copies the verified image from `0x50020000` to `0x20000000`, and launches `litex-demo-app>`.
+
+*(Note: `flash_write` accepts decimal or `0x`-prefixed sizes; using the printed `0x...` length avoids misreading byte counts.)*
+
+---
+
+## Updating Git
+
+```bash
+cd ~/git/m2s_litex_sdk
+git status
+git add readme.md mpfs-terminal.py targets/future_m2s_creative.py examples/xip_demo/
+git commit -m "Add opt-in SPI flash XIP support and standalone xip_demo example"
+```
 
 ---
 
@@ -234,9 +195,8 @@ Or open `python3 mpfs-terminal.py /dev/ttyUSB0` with no `--kernel` argument and 
 
 | Symptom | Root Cause | Resolution |
 | :--- | :--- | :--- |
-| **`PDC-01: port name doesn't exist... spiflash_hold_n`** | `hold_n` was bundled in `spiflash` 1x resource and optimized away by Synplify | Define `spiflash_wp_n` (`H14`) & `spiflash_hold_n` (`G16`) as standalone resources and drive `.eq(1)` in `BaseSoC` |
-| **`spiflash Region in IO region, it can't be cached`** | `0x50000000` was listed in `SmartFusion2M3.io_regions` | Keep only `{0x30000000: 0x10000000}` in `io_regions` and `"spiflash": 0x50000000` in `mem_map` |
-| **Boot freezes at `Initializing ... SPI Flash @0x00800000`** | `"spiflash"` missing from `mem_map`, defaulting to unmapped MSS Code space | Map `"spiflash": 0x50000000` in `litex_sf2/cpu/smartfusion2_m3/core.py` |
-| **`undefined reference to MMPTR` / `cdelay`** | Missing CPU macro / delay helper in Cortex-M3 headers | Ensure `MMPTR` and `static inline void cdelay(int i)` are in `smartfusion2_m3/system.h` (omit duplicate `invd_cpu_dcache_range`) |
-| **`flash_write` leaves flash bytes as `0xFF`** | Source RAM buffer held `0xFF` from startup `memtest`, or `SPIFLASH_UNPROTECT` missing | Write non-`0xFF` test data to `0x20001000` first; confirm `#define SPIFLASH_UNPROTECT 1` in `generated/soc.h` |
-| **`No rule to make target .../crt0.S` in demo build** | Stale `.d` dependency file from an older repo directory name | Run `pip install -e . --no-deps` and delete stale `demo/` and `/opt/litex/.../demo/*.d` files |
+| **`No valid Cortex-M3 XIP vector table` (`MSP=0x4808b508`)** | `xip_demo.bin` starts with Thumb instructions instead of `g_pfnVectors` | Anchor `*crt0.o(.text)` at the start of `.text` in `examples/xip_demo/linker_xip.ld` and rebuild |
+| **`rialboot: Command not found`** | `--serial-boot` sent `serialboot\n` before the prompt was idle | Omit `--serial-boot` and type `serialboot` at `litex>` |
+| **`multiple definition of __gtdf2` when linking XIP** | `-Wl,--whole-archive` pulled all `libcompiler_rt.a` objects | Drop `--whole-archive` and link with `-Wl,--start-group -lcompiler_rt -lbase -lc -lgcc -Wl,--end-group` |
+| **`PDC-01: port name doesn't exist... spiflash_hold_n`** | `hold_n` bundled in `spiflash` 1x resource | Keep `spiflash_wp_n` (`H14`) and `spiflash_hold_n` (`G16`) standalone and tied high |
+| **`No rule to make target .../crt0.S`** | Stale `.d` dependency files from prior SDK path | Re-run `pip install -e . --no-build-isolation --no-deps` and delete stale `.d`/`.o` files |

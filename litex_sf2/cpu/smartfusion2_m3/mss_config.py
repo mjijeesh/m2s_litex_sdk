@@ -308,7 +308,7 @@ class MSSMinimalConfig:
             '        "USE_BYPASS_MODE:false" \\',
             '        "USE_FAB_REGION_0:true" \\',
             '        "USE_FAB_REGION_1:true" \\',
-            '        "USE_FAB_REGION_2:false" \\',
+            '        "USE_FAB_REGION_2:true" \\',
             '        "USE_FAB_REGION_3:false" \\',
             '        "USE_FAB_REGION_4:false" \\',
             '        "USE_FAB_REGION_5:false" ]',

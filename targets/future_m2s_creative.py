@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """
-targets/future_m2s_creative.py — SmartFusion2 Creative Board LiteX SoC Target (v1.00).
+targets/future_m2s_creative.py — SmartFusion2 Creative Board LiteX SoC Target (v1.02).
 
 Hardware Architecture:
-  - Silicon  : Microchip SmartFusion2 `M2S025-1VF256` (`PA4M2500_N`)
-  - CPU      : Hard ARM Cortex-M3 @ 100 MHz (`256 KB` eNVM @ `0x00000000`,
+- Silicon  : Microchip SmartFusion2 `M2S025-1VF256` (`PA4M2500_N`)
+- CPU      : Hard ARM Cortex-M3 @ 100 MHz (`256 KB` eNVM @ `0x00000000`,
                `64 KB` eSRAM @ `0x20000000`, NO hard MSS peripherals enabled)
-  - Bridge   : `FIC_0` 32-bit AHB-Lite -> LiteX Wishbone CSR bus @ 50 MHz (`0x30000000`)
-  - Console  : LiteX Soft `UART` (`serial` on FTDI `G3`/`H3` @ exact `115,200` baud)
-  - Default  : LiteX `timer0` + LiteX `LedChaser` (`leds` on `J16`, `K16`, `M16`, `N16`)
-  - BootROM  : Upstream LiteX BIOS (`bios.bin`) compiled & embedded into eNVM (`ENVM.cfg`)
+- Bridge   : `FIC_0` 32-bit AHB-Lite -> LiteX Wishbone CSR bus (`0x30000000`)
+- Flash    : On-board 64-Mbit SST26VF064B LiteSPI (`0x50000000` normal / `0x70000000` XIP)
+- Console  : LiteX Soft `UART` (`serial` on FTDI `G3`/`H3` @ exact `115,200` baud)
+- Default  : LiteX `timer0` + LiteX `LedChaser` (`leds` on `J16`, `K16`, `M16`, `N16`)
+- BootROM  : Upstream LiteX BIOS (`bios.bin`) compiled & embedded into eNVM (`ENVM.cfg`)
 """
 import argparse
 import sys
@@ -45,6 +46,7 @@ class BaseSoC(SmartFusion2SoC):
         with_buttons: bool = False,
         with_pmod_gpio: bool = False,
         with_spi_flash: bool = False,
+        with_spi_flash_xip: bool = False,
         with_mikrobus_spi: bool = False,
         with_mikrobus_i2c: bool = False,
         with_arduino_spi: bool = False,
@@ -64,7 +66,7 @@ class BaseSoC(SmartFusion2SoC):
 
         kwargs.setdefault(
             "ident",
-            "LiteX SoC on SmartFusion2 Creative Board (v1.01 - M3 + FIC_0 Soft IP)",
+            "LiteX SoC on SmartFusion2 Creative Board (v1.02 - M3 + FIC_0 Soft IP)",
         )
         super().__init__(
             platform=platform,
@@ -92,26 +94,17 @@ class BaseSoC(SmartFusion2SoC):
         if with_pmod_gpio:
             self.pmod_gpio = GPIOOut(pads=platform.request("pmod_gpio"))
 
-        """
-        # 4. On-Board 64-Mbit SST26VF064B Serial Flash — LiteX Soft SPIMaster
-        if with_spi_flash:
-            spi_pads = platform.request("spiflash")
-            if hasattr(spi_pads, "hold_n"):
-                self.comb += spi_pads.hold_n.eq(1)
-            self.spiflash_master = SPIMaster(
-                pads=spi_pads,
-                data_width=8,
-                sys_clk_freq=int(sys_clk_freq),
-                spi_clk_freq=int(10e6),
-            )
-        """
         # 4. On-Board 64-Mbit SST26VF064B Serial Flash — LiteSPI (MMAP + Master + 0x98 Unlock)
+        if with_spi_flash_xip:
+            with_spi_flash = True
+            # Override SoC's active mem_map dictionary (copied during super().__init__)
+            # to place spiflash in FIC_0 Region 2 (0x70000000, ARMv7-M Executable External RAM).
+            self.mem_map["spiflash"] = 0x70000000
+
         if with_spi_flash:
             from litespi.modules import SST26VF064B
             from litespi.opcodes import SpiNorFlashOpCodes as Codes
 
-            # Drive WP# (H14) and HOLD# (G16) high in 1x mode so Synplify instantiates
-            # active OUTBUFs and hardware write-protect cannot block 0x98 unlock.
             wp_n   = platform.request("spiflash_wp_n")
             hold_n = platform.request("spiflash_hold_n")
             self.comb += [
@@ -130,7 +123,8 @@ class BaseSoC(SmartFusion2SoC):
             spiflash_origin = self.bus.regions["spiflash"].origin
             self.add_constant("FLASH_BOOT_ADDRESS", spiflash_origin + 0x20000)
             self.add_constant("SPIFLASH_UNPROTECT", 1)
-
+            if with_spi_flash_xip:
+                self.add_constant("SPIFLASH_XIP_ADDRESS", spiflash_origin + 0x20000)
 
         # 5. mikroBUS Socket SPI Master (`R12`, `R13`, `T13`, `T12`)
         if with_mikrobus_spi:
@@ -162,23 +156,29 @@ class BaseSoC(SmartFusion2SoC):
 def main() -> None:
     """Parse CLI arguments, instantiate `BaseSoC`, and run the requested build/load flow."""
     parser = argparse.ArgumentParser(
-        description="SmartFusion2 Creative Board LiteX SoC Builder & Programmer (SDK v1.00)"
+        description="SmartFusion2 Creative Board LiteX SoC Builder & Programmer (SDK v1.02)",
+        conflict_handler="resolve",
     )
+
+    # Register upstream LiteX args first so our explicit --sys-clk-freq wins cleanly
+    builder_args(parser)
+    soc_core_args(parser)
 
     # --- Primary Build, Program & Clock Options ---
     g_main = parser.add_argument_group("Build, Clock & Soft Peripheral Options")
-    g_main.add_argument("--build",             action="store_true", help="Run Libero synthesis, P&R, timing & generate bitstream.")
-    g_main.add_argument("--load",              action="store_true", help="Program SmartFusion2 via Libero FlashPro5 JTAG.")
-    g_main.add_argument("--mss-clk-freq",      default=100e6, type=float, help="Hard Cortex-M3 clock in Hz (default: 100e6).")
-    g_main.add_argument("--sys-clk-freq",      default=50e6,  type=float, help="LiteX fabric / FIC_0 clock in Hz (default: 50e6).")
-    g_main.add_argument("--no-leds",           action="store_true", help="Disable default LiteX LedChaser core.")
-    g_main.add_argument("--with-buttons",      action="store_true", help="Enable LiteX GPIOIn + IRQ on user buttons SW2/SW3.")
-    g_main.add_argument("--with-pmod-gpio",    action="store_true", help="Enable LiteX 4-bit GPIOOut on PMOD connector.")
-    g_main.add_argument("--with-spi-flash",    action="store_true", help="Enable LiteX soft SPIMaster on SST26VF064B flash.")
-    g_main.add_argument("--with-mikrobus-spi", action="store_true", help="Enable LiteX soft SPIMaster on mikroBUS socket.")
-    g_main.add_argument("--with-mikrobus-i2c", action="store_true", help="Enable LiteX soft I2CMaster on mikroBUS socket.")
-    g_main.add_argument("--with-arduino-spi",  action="store_true", help="Enable LiteX soft SPIMaster on Arduino header.")
-    g_main.add_argument("--with-pwm",          action="store_true", help="Enable LiteX soft PWM core on Arduino M10.")
+    g_main.add_argument("--build",              action="store_true", help="Run Libero synthesis, P&R, timing & generate bitstream.")
+    g_main.add_argument("--load",               action="store_true", help="Program SmartFusion2 via Libero FlashPro5 JTAG.")
+    g_main.add_argument("--mss-clk-freq",       default=100e6, type=float, help="Hard Cortex-M3 clock in Hz (default: 100e6).")
+    g_main.add_argument("--sys-clk-freq",       default=50e6,  type=float, help="LiteX fabric / FIC_0 clock in Hz (default: 50e6).")
+    g_main.add_argument("--no-leds",            action="store_true", help="Disable default LiteX LedChaser core.")
+    g_main.add_argument("--with-buttons",       action="store_true", help="Enable LiteX GPIOIn + IRQ on user buttons SW2/SW3.")
+    g_main.add_argument("--with-pmod-gpio",     action="store_true", help="Enable LiteX 4-bit GPIOOut on PMOD connector.")
+    g_main.add_argument("--with-spi-flash",     action="store_true", help="Enable LiteSPI MMAP + Master on SST26VF064B (@ 0x50000000).")
+    g_main.add_argument("--with-spi-flash-xip", action="store_true", help="Enable LiteSPI @ 0x70000000 (FIC_0 Region 2) for Cortex-M3 XIP.")
+    g_main.add_argument("--with-mikrobus-spi",  action="store_true", help="Enable LiteX soft SPIMaster on mikroBUS socket.")
+    g_main.add_argument("--with-mikrobus-i2c",  action="store_true", help="Enable LiteX soft I2CMaster on mikroBUS socket.")
+    g_main.add_argument("--with-arduino-spi",   action="store_true", help="Enable LiteX soft SPIMaster on Arduino header.")
+    g_main.add_argument("--with-pwm",           action="store_true", help="Enable LiteX soft PWM core on Arduino M10.")
 
     # --- Libero Stage & eNVM / FPGA Partitioning Options ---
     g_lib = parser.add_argument_group("Libero Flow & FPGA/eNVM Bitstream Selection")
@@ -209,12 +209,13 @@ def main() -> None:
     g_ocd.add_argument("--flashpro-port",      default="",          help="Optional FlashPro port selector.")
     g_ocd.add_argument("--no-openocd-verify",  action="store_true", help="Skip OpenOCD verify_image pass after download.")
 
-    builder_args(parser)
-    soc_core_args(parser)
     args = parser.parse_args()
 
     if not args.output_dir:
         args.output_dir = "build/creative_litex"
+
+    soc_kwargs = soc_core_argdict(args)
+    soc_kwargs.pop("sys_clk_freq", None)
 
     soc = BaseSoC(
         mss_clk_freq=int(args.mss_clk_freq),
@@ -223,11 +224,12 @@ def main() -> None:
         with_buttons=args.with_buttons,
         with_pmod_gpio=args.with_pmod_gpio,
         with_spi_flash=args.with_spi_flash,
+        with_spi_flash_xip=args.with_spi_flash_xip,
         with_mikrobus_spi=args.with_mikrobus_spi,
         with_mikrobus_i2c=args.with_mikrobus_i2c,
         with_arduino_spi=args.with_arduino_spi,
         with_pwm=args.with_pwm,
-        **soc_core_argdict(args),
+        **soc_kwargs,
     )
 
     builder = Builder(soc, **builder_argdict(args))
