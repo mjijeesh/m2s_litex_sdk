@@ -6,8 +6,41 @@ All board peripherals are exposed directly as FPGA fabric pins so LiteX soft IP
 (`UART`, `LedChaser`, `GPIOIn`, `GPIOOut`, `SPIMaster`, `I2CMaster`, `PWM`) can
 claim them without any hard MSS peripheral pin multiplexing or clock divider ambiguity.
 """
+
+from migen import Module, TSTriple
 from litex.build.generic_platform import IOStandard, Pins, Subsignal
+from litex.build.io import SDRInput, SDROutput, SDRTristate
 from litex.build.microsemi import MicrosemiPlatform
+
+
+class SF2SDRTristate(Module):
+    """Per-bit SDRTristate lowering so multi-bit buses (e.g. spiflash4x_dq[3:0])
+    get independent BIBUF output-enables instead of a single vector reduction."""
+    @staticmethod
+    def lower(dr):
+        return SF2SDRTristate(dr.io, dr.o, dr.oe, dr.i, dr.clk)
+
+    def __init__(self, io, o, oe, i, clk):
+        for bit in range(len(io)):
+            _t  = TSTriple(1)
+            self.specials += _t.get_tristate(io[bit])
+            self.specials += SDROutput(
+                i   = o[bit],
+                o   = _t.o,
+                clk = clk,
+            )
+            self.specials += SDROutput(
+                i   = oe[bit] if len(oe) > 1 else oe,
+                o   = _t.oe,
+                clk = clk,
+            )
+            self.specials += SDRInput(
+                i   = _t.i,
+                o   = i[bit],
+                clk = clk,
+            )
+
+
 
 # Verified VF256 ball assignments from the SmartFusion2 Creative Board schematic & PDCs
 _io = [
@@ -96,3 +129,5 @@ class Platform(MicrosemiPlatform):
     def __init__(self, toolchain: str = "libero_soc"):
         """Initialize M2S025-1VF256 platform with Libero SoC toolchain support."""
         super().__init__("M2S025-1VF256", _io, connectors=[], toolchain=toolchain)
+        self.toolchain.special_overrides = dict(self.toolchain.special_overrides)
+        self.toolchain.special_overrides[SDRTristate] = SF2SDRTristate

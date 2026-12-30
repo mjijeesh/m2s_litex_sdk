@@ -47,6 +47,7 @@ class BaseSoC(SmartFusion2SoC):
         with_pmod_gpio: bool = False,
         with_spi_flash: bool = False,
         with_spi_flash_xip: bool = False,
+        spi_flash_mode: str = "1x",
         with_mikrobus_spi: bool = False,
         with_mikrobus_i2c: bool = False,
         with_arduino_spi: bool = False,
@@ -105,27 +106,33 @@ class BaseSoC(SmartFusion2SoC):
             from litespi.modules import SST26VF064B
             from litespi.opcodes import SpiNorFlashOpCodes as Codes
 
-            wp_n   = platform.request("spiflash_wp_n")
-            hold_n = platform.request("spiflash_hold_n")
-            self.comb += [
-                wp_n.eq(1),
-                hold_n.eq(1),
-            ]
-
-            self.add_spi_flash(
-                name="spiflash",
-                mode="1x",
-                module=SST26VF064B(Codes.READ_1_1_1, erase_cmd=Codes.BE_4K),
-                with_master=True,
-                software_debug=False,
-            )
-
+            if spi_flash_mode == "4x":
+                        self.add_spi_flash(
+                            name="spiflash",
+                            mode="4x",
+                            module=SST26VF064B(Codes.READ_1_1_4, erase_cmd=Codes.BE_4K),
+                            with_master=True,
+                            software_debug=False,
+                        )
+                        self.add_constant("SPIFLASH_MODULE_QUAD_ENABLE_WRR_CR1_BIT1", 1)
+            else:
+                wp_n   = platform.request("spiflash_wp_n")
+                hold_n = platform.request("spiflash_hold_n")
+                self.comb += [wp_n.eq(1), hold_n.eq(1)]
+                self.add_spi_flash(
+                    name="spiflash",
+                    mode="1x",
+                    module=SST26VF064B(Codes.READ_1_1_1, erase_cmd=Codes.BE_4K),
+                    with_master=True,
+                    software_debug=False,
+                )
+            
             spiflash_origin = self.bus.regions["spiflash"].origin
             self.add_constant("FLASH_BOOT_ADDRESS", spiflash_origin + 0x20000)
             self.add_constant("SPIFLASH_UNPROTECT", 1)
             if with_spi_flash_xip:
                 self.add_constant("SPIFLASH_XIP_ADDRESS", spiflash_origin + 0x20000)
-
+     
         # 5. mikroBUS Socket SPI Master (`R12`, `R13`, `T13`, `T12`)
         if with_mikrobus_spi:
             self.mikrobus_spi = SPIMaster(
@@ -175,6 +182,7 @@ def main() -> None:
     g_main.add_argument("--with-pmod-gpio",     action="store_true", help="Enable LiteX 4-bit GPIOOut on PMOD connector.")
     g_main.add_argument("--with-spi-flash",     action="store_true", help="Enable LiteSPI MMAP + Master on SST26VF064B (@ 0x50000000).")
     g_main.add_argument("--with-spi-flash-xip", action="store_true", help="Enable LiteSPI @ 0x70000000 (FIC_0 Region 2) for Cortex-M3 XIP.")
+    g_main.add_argument("--spi-flash-mode",     default="1x",      choices=["1x", "4x"], help="SPI flash mode (default: 1x).")
     g_main.add_argument("--with-mikrobus-spi",  action="store_true", help="Enable LiteX soft SPIMaster on mikroBUS socket.")
     g_main.add_argument("--with-mikrobus-i2c",  action="store_true", help="Enable LiteX soft I2CMaster on mikroBUS socket.")
     g_main.add_argument("--with-arduino-spi",   action="store_true", help="Enable LiteX soft SPIMaster on Arduino header.")
@@ -225,6 +233,7 @@ def main() -> None:
         with_pmod_gpio=args.with_pmod_gpio,
         with_spi_flash=args.with_spi_flash,
         with_spi_flash_xip=args.with_spi_flash_xip,
+        spi_flash_mode=args.spi_flash_mode,
         with_mikrobus_spi=args.with_mikrobus_spi,
         with_mikrobus_i2c=args.with_mikrobus_i2c,
         with_arduino_spi=args.with_arduino_spi,
