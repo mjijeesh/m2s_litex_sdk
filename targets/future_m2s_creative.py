@@ -92,6 +92,7 @@ class BaseSoC(SmartFusion2SoC):
         if with_pmod_gpio:
             self.pmod_gpio = GPIOOut(pads=platform.request("pmod_gpio"))
 
+        """
         # 4. On-Board 64-Mbit SST26VF064B Serial Flash — LiteX Soft SPIMaster
         if with_spi_flash:
             spi_pads = platform.request("spiflash")
@@ -103,6 +104,33 @@ class BaseSoC(SmartFusion2SoC):
                 sys_clk_freq=int(sys_clk_freq),
                 spi_clk_freq=int(10e6),
             )
+        """
+        # 4. On-Board 64-Mbit SST26VF064B Serial Flash — LiteSPI (MMAP + Master + 0x98 Unlock)
+        if with_spi_flash:
+            from litespi.modules import SST26VF064B
+            from litespi.opcodes import SpiNorFlashOpCodes as Codes
+
+            # Drive WP# (H14) and HOLD# (G16) high in 1x mode so Synplify instantiates
+            # active OUTBUFs and hardware write-protect cannot block 0x98 unlock.
+            wp_n   = platform.request("spiflash_wp_n")
+            hold_n = platform.request("spiflash_hold_n")
+            self.comb += [
+                wp_n.eq(1),
+                hold_n.eq(1),
+            ]
+
+            self.add_spi_flash(
+                name="spiflash",
+                mode="1x",
+                module=SST26VF064B(Codes.READ_1_1_1, erase_cmd=Codes.BE_4K),
+                with_master=True,
+                software_debug=False,
+            )
+
+            spiflash_origin = self.bus.regions["spiflash"].origin
+            self.add_constant("FLASH_BOOT_ADDRESS", spiflash_origin + 0x20000)
+            self.add_constant("SPIFLASH_UNPROTECT", 1)
+
 
         # 5. mikroBUS Socket SPI Master (`R12`, `R13`, `T13`, `T12`)
         if with_mikrobus_spi:

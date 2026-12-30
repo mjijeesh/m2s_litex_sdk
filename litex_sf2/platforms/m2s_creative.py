@@ -38,14 +38,25 @@ _io = [
     ("user_btn", 1, Pins("H13"), IOStandard("LVCMOS33")),
 
     # On-board 64-Mbit SST26VF064B SPI Serial Flash (routed to LiteX soft SPI)
+    # On-board 64-Mbit SST26VF064B SPI Serial Flash (1x SPI + standalone WP#/HOLD#)
     ("spiflash", 0,
-        Subsignal("cs_n",   Pins("J12")),
-        Subsignal("clk",    Pins("J14")),
-        Subsignal("mosi",   Pins("K12")),
-        Subsignal("miso",   Pins("J13")),
-        Subsignal("hold_n", Pins("G16")),
+        Subsignal("cs_n", Pins("J12")),
+        Subsignal("clk",  Pins("J14")),
+        Subsignal("mosi", Pins("K12")),
+        Subsignal("miso", Pins("J13")),
         IOStandard("LVCMOS33"),
     ),
+    ("spiflash_wp_n",   0, Pins("H14"), IOStandard("LVCMOS33")),
+    ("spiflash_hold_n", 0, Pins("G16"), IOStandard("LVCMOS33")),
+
+    # Optional 4x Quad-SPI pin mapping for SST26VF064B
+    ("spiflash4x", 0,
+        Subsignal("cs_n", Pins("J12")),
+        Subsignal("clk",  Pins("J14")),
+        Subsignal("dq",   Pins("K12 J13 H14 G16")),
+        IOStandard("LVCMOS33"),
+    ),
+    
 
     # mikroBUS expansion socket (SPI, I2C, and INT/RST/PWM lines)
     ("mikrobus_spi", 0,

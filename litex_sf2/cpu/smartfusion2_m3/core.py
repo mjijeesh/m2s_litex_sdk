@@ -46,7 +46,10 @@ class SmartFusion2M3(CPU):
     nop                  = "nop"
 
     # SmartFusion2 Cortex-M3 FIC_0 fabric master windows (256 MB each)
-    io_regions           = {0x30000000: 0x10000000, 0x50000000: 0x10000000}
+    #io_regions           = {0x30000000: 0x10000000, 0x50000000: 0x10000000}
+    # 0x30000000 (FIC_0 Region 0) = uncached CSR/MMIO;
+    # 0x50000000 (FIC_0 Region 1) = left out of io_regions so cached/MMAP slaves (spiflash) are permitted.
+    io_regions = {0x30000000: 0x10000000}
 
     # Default LiteX IRQ index assignments on MSS_INT_F2M[15:0]
     interrupts = {
@@ -66,13 +69,16 @@ class SmartFusion2M3(CPU):
           - `main_ram` (`0x20000000`,  32 KB): SerialBoot / OpenOCD RAM application slot
           - `sram`     (`0x20008000`,  32 KB): BIOS & demo `.data`, `.bss`, and stack
           - `csr`      (`0x30000000`,  64 KB): FIC_0 Wishbone CSR peripheral bank
+          - `spiflash` (`0x50000000`,  64 KB): FIC_0 Wishbone SPI Flash peripheral bank
         """
         return {
             "rom":      0x00000000,
             "main_ram": 0x20000000,
             "sram":     0x20008000,
             "csr":      0x30000000,
+            "spiflash": 0x50000000,
         }
+
 
     @property
     def gcc_flags(self) -> str:
