@@ -1,6 +1,6 @@
 # LiteX SoC SDK for Microchip SmartFusion2 (`m2s_litex_sdk`)
 
-A LiteX SoC integration and build framework targeting the **Microchip SmartFusion2 M2S025-1VF256 Future Electronics Creative Board**. This SDK pairs the hard **100 MHz ARM Cortex-M3 Microcontroller Subsystem (MSS)** with soft LiteX Wishbone peripherals in the FPGA fabric over the `FIC_0` AHB-Lite bridge, including full memory-mapped and master-mode support for the on-board **64-Mbit SST26VF064B SPI Serial Flash** and opt-in **1x / 4x Quad-SPI Execute-In-Place (XIP)** from `0x70020000`.
+A LiteX SoC integration and build framework targeting the **Microchip SmartFusion2 M2S025-1VF256 Future Electronics Creative Board**. This SDK pairs the hard **100 MHz ARM Cortex-M3 Microcontroller Subsystem (MSS)** with soft LiteX Wishbone peripherals in the FPGA fabric over the `FIC_0` AHB-Lite bridge, including full memory-mapped and master-mode support for the on-board **64-Mbit SST26VF064B SPI Serial Flash**, opt-in **1x / 4x Quad-SPI Execute-In-Place (XIP)** from `0x70020000`, **64 MiB hard MSS MDDR (DDR2-400)**, and **100BASE-TX LiteEth RMII Ethernet** using a **Waveshare DP83848 PHY** breakout.
 
 For a deep dive into the silicon integration, AHB-to-Wishbone bridge, `SF2SDRTristate` I/O lowering, and BIOS modifications, see [`docs/architecture_and_implementation.md`](docs/architecture_and_implementation.md).
 
@@ -16,6 +16,8 @@ For a deep dive into the silicon integration, AHB-to-Wishbone bridge, `SF2SDRTri
   * Hardware `WP#` (`H14`) and `HOLD#` (`G16`) tie-high logic in 1x SPI mode, and per-bit `BIBUF` tristate lowering (`SF2SDRTristate`) in 4x Quad-SPI mode.
   * Automatic SST26 Global Block-Protection Unlock (`0x98` / `ULBPR` via `SPIFLASH_UNPROTECT`) and non-volatile Configuration Register `IOC` Quad-Enable (`0x35` bit 1 via `SPIFLASH_MODULE_QUAD_ENABLE_WRR_CR1_BIT1`).
 * **Opt-In 1x & 4x Execute-In-Place (`--with-spi-flash-xip`):** Maps `spiflash` to `0x70000000` (`FIC_0` Region 2, outside ARMv7-M's `XN` Peripheral window) so Cortex-M3 applications execute `.text` and `.rodata` directly from flash at `0x70020000` (up to **9.0 MiB/s** sequential throughput in `--spi-flash-mode 4x`) while keeping `.data`, `.bss`, `.ramfunc`, and the stack in `MAIN_RAM` (`0x20000000`).
+* **Hard MSS MDDR DDR2-400 (`--with-mddr`):** Exposes 64 MiB of external 16-bit DDR2 at `0xA0000000` configured via `FIC_2` (`CoreConfigP` + `CoreResetP`) and `libmddr`.
+* **100BASE-TX LiteEth RMII Ethernet (`--with-ethernet`):** Integrates `LiteEthPHYRMII` and `LiteEthMAC` on `FIC_0` (`0x30100000`, 2 RX / 2 TX slots in `RAM1K18` LSRAM) with a Waveshare DP83848 PHY on PMOD + Arduino `SCL` (`T6`), supporting MDIO, ARP, ICMP `ping`, DHCPv4, UDP, and HTTP/TCP.
 * **Flexible Libero & OpenOCD Programming Modes:** Supports full bitstream builds, bitstream-only programming (`PROGRAM`), eNVM-only client updates (`UPDATE_ENVM`), and fast JTAG eNVM BIOS updates (`--prog-bios`).
 * **Smart Serialboot & Flash Loader (`mpfs-terminal.py`):** Accepts either `.bin` or `.fbi` firmware images, automatically packs or strips the 8-byte LiteX `[length][crc32]` header as needed, and supports RAM boot, RAM staging (`--no-boot`), and `.fbi` packing (`--pack-fbi`).
 
@@ -23,7 +25,7 @@ For a deep dive into the silicon integration, AHB-to-Wishbone bridge, `SF2SDRTri
 
 ## Measured Memory & Flash Throughput (100 MHz `sys_clk`)
 
-| Memory / Mode | Aperture Base | Calibrated Clock | Sequential Read | Random Read |Sequential Write |
+| Memory / Mode | Aperture Base | Calibrated Clock | Sequential Read | Random Read | Sequential Write |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Hard eSRAM0 (`MAIN_RAM`)** | `0x2000_0000` | `100 MHz` (AHB) | `44.9 MiB/s` | — | `54.2 MiB/s` |
 | **LiteSPI `1x` (`READ_1_1_1`)** | `0x5000_0000` / `0x7000_0000` | `25 MHz` (`div: 4`) | `2.7 MiB/s` | `1.1 MiB/s` | *(Master CSR)* |
@@ -38,10 +40,16 @@ m2s_litex_sdk/
 ├── docs/
 │   └── architecture_and_implementation.md # Detailed Cortex-M3 + LiteX integration guide
 ├── examples/
-│   └── xip_demo/
-│       ├── Makefile                       # Standalone XIP build (isolated from litex_bare_metal_demo)
-│       ├── linker_xip.ld                  # Links .text/.rodata @ 0x70020000, .data/.bss @ 0x20000000
-│       └── main.c                         # Standalone XIP test application
+│   ├── xip_demo/
+│   │   ├── Makefile                       # Standalone XIP build (isolated from litex_bare_metal_demo)
+│   │   ├── linker_xip.ld                  # Links .text/.rodata @ 0x70020000, .data/.bss @ 0x20000000
+│   │   └── main.c                         # Standalone XIP test application
+│   ├── mddr_cli_demo/                     # Standalone MDDR/CoreConfigP diagnostic CLI (serialboot)
+│   └── eth_cli_demo/                      # Standalone LiteEth + DP83848 diagnostic CLI (ARP/ICMP/DHCP/UDP/HTTP)
+│       ├── Makefile
+│       ├── linker.ld
+│       ├── main.c
+│       └── verify_udp.py                  # Host PC 20-packet UDP round-trip integrity verifier
 ├── libero/
 │   └── build_libero_project.tcl           # Automated Libero SoC project, synthesis, P&R, eNVM & bitstream script
 ├── litex_sf2/
@@ -56,9 +64,11 @@ m2s_litex_sdk/
 │           ├── system.h                   # CPU barriers, CSR accessors, MMPTR macro & cdelay() inline loop
 │           └── irq.h                      # Cortex-M3 NVIC / interrupt helpers
 ├── targets/
-│   └── future_m2s_creative.py             # Top-level BaseSoC target script & CLI entry point
+│   ├── future_m2s_creative.py             # Base Creative Board target (SPI Flash + XIP)
+│   ├── future_m2s_creative_ddr2.py        # Creative Board target with hard MSS MDDR (DDR2)
+│   └── future_m2s_creative_ddr2_eth.py    # Full target with Quad-SPI XIP, MDDR DDR2, and LiteEth RMII
 ├── mpfs-terminal.py                       # Serial console, SFL RAM uploader & SPI Flash staging utility
-└── readme.md
+└── README.md
 ```
 
 ---
@@ -67,7 +77,7 @@ m2s_litex_sdk/
 
 1. **Microchip Libero SoC** (tested with Libero SoC v2025.2) with valid license and **FlashPro5** drivers configured.
 2. **ARM Bare-Metal Toolchain (`arm-none-eabi-gcc`)** (e.g., Microchip SoftConsole v2021.1+ or xPack GNU Arm Embedded GCC) on your `PATH`.
-3. **Python 3.10+ & LiteX Environment** (`litex`, `migen`, `litespi`, `meson`, `ninja`, `pyserial`) installed inside a virtual environment (e.g., `litex-env`).
+3. **Python 3.10+ & LiteX Environment** (`litex`, `migen`, `litespi`, `liteeth`, `meson`, `ninja`, `pyserial`) installed inside a virtual environment (e.g., `litex-env`).
 4. **OpenOCD** *(optional)* with Microsemi/Microchip Cortex-M3 eNVM support if using `--prog-bios`.
 
 ### Editable SDK Installation
@@ -91,8 +101,11 @@ pip install -e . --no-build-isolation --no-deps
 | **`MAIN_RAM`** | `0x2000_0000` | `0x2000_7FFF` | `32 KiB` | Hard MSS eSRAM0 | `RWX`, Cached (App RAM / `.data` / `.bss`) |
 | **`SRAM`** | `0x2000_8000` | `0x2000_FFFF` | `32 KiB` | Hard MSS eSRAM1 | `RWX`, Cached (BIOS `.data`/`.bss`/Stack) |
 | **`CSR`** | `0x3000_0000` | `0x3000_FFFF` | `64 KiB` | `FIC_0` Master Window 0 (`io0`) | `RW`, Uncached MMIO CSR Bank |
+| **`ETHMAC_RX`** | `0x3010_0000` | `0x3010_0FFF` | `4 KiB` | `FIC_0` Fabric `RAM1K18` (LSRAM) | `RW`, LiteEth RX Slots 0 & 1 (`+0x000`, `+0x800`) |
+| **`ETHMAC_TX`** | `0x3010_1000` | `0x3010_1FFF` | `4 KiB` | `FIC_0` Fabric `RAM1K18` (LSRAM) | `RW`, LiteEth TX Slots 0 & 1 (`+0x000`, `+0x800`) |
 | **`SPIFLASH` (Normal)** | `0x5000_0000` | `0x507F_FFFF` | `8 MiB` | `FIC_0` Master Window 1 | `RX`, Non-XIP (`XN=1` in ARMv7-M) |
 | **`SPIFLASH` (XIP)** | `0x7000_0000` | `0x707F_FFFF` | `8 MiB` | `FIC_0` Master Window 2 | `RX`, Executable External RAM (`XN=0`) |
+| **`DDR2` (`--with-mddr`)** | `0xA000_0000` | `0xA3FF_FFFF` | `64 MiB` | Hard MSS MDDR (`x16` DDR2-400) | `RW`, External Bulk RAM |
 | **`FLASH_BOOT_ADDRESS`** | `0x5002_0000` / `0x7002_0000` | — | *(Offset `0x20000`)* | SST26VF064B Sector 32+ | `.fbi` (RAM boot) or raw `.bin` (XIP) |
 
 > **Why `0x70000000` is Required for XIP:** In the ARMv7-M fixed default memory map, `0x40000000–0x5FFFFFFF` is the Peripheral region with hardwired Execute-Never (`XN=1`), causing an immediate `IACCVIOL` UsageFault/HardFault on instruction fetch. `0x60000000–0x9FFFFFFF` is External RAM (`XN=0`). Passing `--with-spi-flash-xip` remaps `self.mem_map["spiflash"]` to `0x70000000` (`FIC_0` Region 2).
@@ -107,6 +120,7 @@ pip install -e . --no-build-isolation --no-deps
 | **User Switches** | `user_btn[0..1]` | `H12` / `H13` | `LVCMOS33` | Pushbuttons `SW2` / `SW3` (`GPIOIn` + IRQ) |
 | **SPI Flash (`1x`)** | `cs_n, clk, mosi, miso` | `J12, J14, K12, J13` | `LVCMOS33` | On-board 64-Mbit SST26VF064B (`wp_n=H14`, `hold_n=G16` tied high) |
 | **SPI Flash (`4x`)** | `cs_n, clk, dq[0..3]` | `J12, J14, K12, J13, H14, G16` | `LVCMOS33` | Quad-SPI (`IO0..IO3`) via per-bit `SF2SDRTristate` `BIBUF` |
+| **Ethernet RMII (`--with-ethernet`)** | `ref_clk, crs_dv, rxd[0..1], tx_en, txd[0..1], mdio, mdc` | `N14, M13, L14, L13, L11, L12, T6, M15, N15` | `LVCMOS33` | Waveshare DP83848 on PMOD + Arduino `SCL` (`T6`); `N14` via `CLKINT` |
 
 ---
 
@@ -128,7 +142,45 @@ pip install -e . --no-build-isolation --no-deps
 
 ## Building & Programming the SoC
 
-### 1. Recommended High-Speed 4x Quad-SPI XIP Mode (`0x70000000`, `9.0 MiB/s`)
+### 1. Full SoC Build: 4x Quad-SPI XIP + 64 MiB MDDR DDR2 + LiteEth RMII Ethernet
+
+Use `targets/future_m2s_creative_ddr2_eth.py` to build the complete SoC with Ethernet, DDR2, and Quad-SPI XIP:
+
+```bash
+python3 ./targets/future_m2s_creative_ddr2_eth.py \
+    --sys-clk-freq 100e6 \
+    --with-spi-flash-xip \
+    --spi-flash-mode 4x \
+    --with-mddr \
+    --with-ethernet \
+    --eth-ip 192.168.20.74 \
+    --remote-ip 192.168.20.94 \
+    --build --load --prog-bios
+```
+
+> **Note:** `--with-ethernet` and `--with-pmod-gpio` share PMOD pins (`L11`, `L14`, `N14`, `M15`) and cannot be enabled simultaneously.
+
+### 2. Fast BIOS-Only / IP Address Update via OpenOCD (Zero FPGA Flash Wear)
+
+With standard `LiteEthMAC` (`software_debug=False`), `--eth-ip` and `--remote-ip` are software-only constants in `generated/soc.h`. Once the Ethernet bitstream is loaded on the FPGA, changing IP addresses only requires recompiling `bios.bin` and flashing eNVM:
+
+```bash
+rm -f build/creative_litex/software/bios/*.o \
+      build/creative_litex/software/bios/bios.elf \
+      build/creative_litex/software/bios/bios.bin
+
+python3 ./targets/future_m2s_creative_ddr2_eth.py \
+    --sys-clk-freq 100e6 \
+    --with-spi-flash-xip \
+    --spi-flash-mode 4x \
+    --with-mddr \
+    --with-ethernet \
+    --eth-ip 192.168.20.74 \
+    --remote-ip 192.168.20.94 \
+    --prog-bios
+```
+
+### 3. Recommended High-Speed 4x Quad-SPI XIP Mode (Without Ethernet/MDDR)
 
 ```bash
 rm -rf build/creative_litex/software/liblitespi build/creative_litex/software/bios
@@ -140,7 +192,7 @@ python3 ./targets/future_m2s_creative.py \
 python3 ./targets/future_m2s_creative.py --skip-litex-build --libero-mode PROGRAM
 ```
 
-### 2. Standard 1x XIP Mode (`0x70000000`, `2.7 MiB/s`)
+### 4. Standard 1x XIP Mode (`0x70000000`, `2.7 MiB/s`)
 
 ```bash
 rm -rf build/creative_litex/software/liblitespi build/creative_litex/software/bios
@@ -148,19 +200,11 @@ python3 ./targets/future_m2s_creative.py --sys-clk-freq 100e6 --with-spi-flash-x
 python3 ./targets/future_m2s_creative.py --skip-litex-build --libero-mode PROGRAM
 ```
 
-### 3. Normal Non-XIP Mode (`0x50000000`, RAM-Shadow `flashboot`)
+### 5. Normal Non-XIP Mode (`0x50000000`, RAM-Shadow `flashboot`)
 
 ```bash
 python3 ./targets/future_m2s_creative.py --sys-clk-freq 100e6 --with-spi-flash --build
 python3 ./targets/future_m2s_creative.py --skip-litex-build --libero-mode PROGRAM
-```
-
-### 4. Fast BIOS-Only Update (Preserves FPGA Fabric Flash Cycles)
-
-```bash
-rm -rf build/creative_litex/software/liblitespi build/creative_litex/software/bios
-python3 ./targets/future_m2s_creative.py --sys-clk-freq 100e6 --with-spi-flash-xip --spi-flash-mode 4x
-python3 ./targets/future_m2s_creative.py --skip-litex-build --prog-bios
 ```
 
 *(Tip: Pass `--no-compile-software` when regenerating gateware-only changes to avoid recompiling `picolibc`.)*
@@ -169,7 +213,31 @@ python3 ./targets/future_m2s_creative.py --skip-litex-build --prog-bios
 
 ## Building & Booting Software
 
-### 1. Standalone XIP Demo (`examples/xip_demo/` -> Direct Flash Execution at `0x70020000`)
+### 1. Standalone Ethernet Diagnostic Suite (`examples/eth_cli_demo/` via `serialboot`)
+
+`eth_cli_demo` runs from `main_ram` (`0x20000000`, 32 KiB) and provides board-side MDIO inspection, TX SRAM 32-bit/8-bit tests, DP83848 digital RMII loopback, ARP, ICMP `ping`, DHCPv4 client, UDP echo (`:1234`), and a live HTTP/1.1 dashboard:
+
+```bash
+make -C examples/eth_cli_demo clean && make -C examples/eth_cli_demo
+python3 mpfs-terminal.py /dev/ttyUSB0 --kernel examples/eth_cli_demo/eth_cli_demo.bin
+```
+
+Press **SW1 (`DEVRST_N`)** (or run `serialboot` at `litex>`). At the `eth>` prompt:
+
+```text
+eth> diag                   # Verifies ETHMAC TX SRAM (32b/8b), RMII loopback & DP83848 MDIO
+eth> dhcp                   # Acquires IP/netmask/gateway automatically from LAN DHCP server
+eth> ping 192.168.20.100    # Measures sub-ms ICMP RTT from board
+eth> http 8080              # Starts HTTP dashboard + ICMP ping responder + UDP:1234 echo
+```
+
+While `http 8080` is running, verify 20-packet UDP round-trip integrity from your host PC:
+
+```bash
+python3 examples/eth_cli_demo/verify_udp.py 192.168.20.51 1234
+```
+
+### 2. Standalone XIP Demo (`examples/xip_demo/` -> Direct Flash Execution at `0x70020000`)
 
 Compile `xip_demo.bin` using its isolated `Makefile` and `linker_xip.ld`:
 
@@ -200,7 +268,7 @@ mem_read 0x70020000 16
 xipboot
 ```
 
-### 2. Normal Bare-Metal Demo (`litex_bare_metal_demo` -> `.fbi` Copied to RAM)
+### 3. Normal Bare-Metal Demo (`litex_bare_metal_demo` -> `.fbi` Copied to RAM)
 
 ```bash
 rm -rf demo build_demo demo.bin demo.fbi \
@@ -211,14 +279,77 @@ litex_bare_metal_demo --build-path=build/creative_litex
 
 ---
 
+## LiteEth RMII Ethernet Bring-Up, Fixes & Technical Explanation
+
+This section documents the hardware pinout, synthesis bottlenecks, Wishbone decoding bugs, and firmware fixes required to achieve stable 100BASE-TX Ethernet on the `M2S025` alongside DDR2 and Quad-SPI XIP.
+
+### 1. Waveshare DP83848 Hardware & Pinout
+
+The design uses all 8 PMOD I/Os plus Arduino `SCL` (`T6`) so no jumper rewiring is needed compared to a standard SmartFusion2 `CORE10100_AHBAPB` pinout. Hardware `RST_N` is omitted and replaced with MDIO software reset (`BMCR` reg `0x00 = 0x8000`).
+
+| Waveshare Signal | VF256 Pin | Header | Direction | LiteEth Resource | SF2 Primitive |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `RMII_CLK` (`50 MHz`) | `N14` | PMOD | Input | `eth_clocks.ref_clk` | `CLKINT` |
+| `RMII_CRS_DV` | `M13` | PMOD | Input | `eth.crs_dv` | `SDRInput` |
+| `RMII_RXD[0..1]` | `L14`, `L13` | PMOD | Input | `eth.rx_data[0..1]` | `SDRInput` |
+| `RMII_TX_EN` | `L11` | PMOD | Output | `eth.tx_en` | `SDROutput` |
+| `RMII_TXD[0..1]` | `L12`, `T6` | PMOD / Arduino `SCL` | Output | `eth.tx_data[0..1]` | `SDROutput` |
+| `RMII_MDIO` | `M15` | PMOD | Inout | `eth.mdio` | `BIBUF` |
+| `RMII_MDC` | `N15` | PMOD | Output | `eth.mdc` | `LVCMOS33` |
+
+*(Ensure the Waveshare `MII_MODE` jumper is closed so DP83848 latches RMII mode at power-up: `RBR` reg `0x17` bit 5 = `1`.)*
+
+### 2. Root Causes & Gateware/Firmware Fixes
+
+1. **External 50 MHz `REF_CLK` Contention & Global Clock Promotion (`CLKINT`):**
+   * *Cause:* `LiteEthPHYRMII` defaults to `refclk_cd="eth"`, driving `eth_clocks.ref_clk` as an FPGA output against the Waveshare 50 MHz crystal oscillator. Additionally, `N14` is a regular fabric pad rather than a dedicated CCC clock input.
+   * *Fix:* Passed `refclk_cd=None` (input-only), promoted `N14` through an explicit SmartFusion2 `CLKINT` instance onto a low-skew global clock spine (~290 clock loads), and added a `20 ns` (`50 MHz`) SDC period constraint.
+
+2. **Microsemi `SDRInput` / `SDROutput` Lowering:**
+   * *Cause:* Upstream `LiteEthPHYRMII` uses Migen `SDRInput`/`SDROutput` specials, which some Microsemi platform backends omit from `special_overrides`.
+   * *Fix:* Added `register_sf2_sdr_overrides(platform)` to lower `SDRInput` and `SDROutput` into synchronous D-flip-flops clocked by `dr.clk`.
+
+3. **`M2S025` uSRAM (`RAM64x18`) Overflow (`55 / 34`, 161%) — `READ_FIRST` + `syn_ramstyle="lsram"`:**
+   * *Cause:* Libero failed at `compile` with `Number of RAM64x18 modules (55) exceeds the limit (34)` while `RAM1K18` (18-Kbit LSRAM) sat at `2 of 31 (6%)`. Two factors caused this:
+     1. Migen's `Memory` defaults to `WRITE_FIRST` (emitting an address-latched combinatorial read), which maps to `RAM64x18` uSRAM instead of synchronous-only `RAM1K18` LSRAM.
+     2. Even with `READ_FIRST`, `LiteEthMAC`'s TX slots (`383 x 32`, 8-bit write granularity) are split by Synplify Pro into **8 narrow `383 x 8` memories** per slot. Because each `383 x 8` array is only 3,064 bits, Synplify's area heuristic packed each into 3 `RAM64x18` blocks (`8 × 3 × 2 slots = 48` uSRAMs + `7` small FIFOs = `55 RAM64x18`).
+   * *Fix:*
+     1. Overrode `BaseSoC.get_fragment()` to switch large synchronous memories (`depth >= 64`, `async_read == False`) from `WRITE_FIRST` to `READ_FIRST` (preserving `async_read=True` FIFOs untouched).
+     2. Wrapped `builder.build` (`_build_with_lsram`) to inject `/* synthesis syn_ramstyle = "lsram" */` onto `mac_sram_reader_slot*` and `mac_sram_writer_slot*` in the generated Verilog before Libero runs. This dropped `RAM64x18` usage from **55/34 (161%)** down to **7–8/34 (~23%)** and moved the packet buffers into `RAM1K18`.
+
+4. **`ntxslots=1` Wishbone Decoder Mismatch & TX SRAM Pruning (`MO156`):**
+   * *Cause:* Temporarily reducing to `nrxslots=1, ntxslots=1` caused `ETHMAC_TX` (`0x30100800`, word `adr[9] == 1`) to conflict with `LiteEthMACWishboneInterface`'s inner 1-slot decoder (`wishbone_interface_bus_tx_adr[9] == 1'd0`). That tied `wishbone_interface_sram1_we` to constant `0`, causing Synplify Pro to prune the entire TX RAM (`@W: MO156 | removed due to constant propagation`), returning `0xFFFFFFFF` on CPU reads and transmitting all-zero frames.
+   * *Fix:* Restored `nrxslots=2, ntxslots=2` (now safely housed in `RAM1K18`). `ETHMAC_TX` aligns to `0x30101000` (`4 KiB`), where `slot0` has `adr[9] == 0` and `slot1` has `adr[9] == 1`, matching the inner decoder cleanly.
+
+5. **Duplicate `execute_target_build()` Ordering with `libmddr`:**
+   * *Cause:* Calling `execute_target_build()` before `builder.add_software_package("libmddr", ...)` compiled `bios.elf` without `libmddr.a`.
+   * *Fix:* Registered `libmddr` prior to the single `execute_target_build()` call.
+
+6. **`eth_cli_demo` Firmware Fixes:**
+   * Updated `libliteeth` calls to `udp_arp_resolve()` and `udp_get_tx_buffer()`, fixed the `g_arp_victim` typo, and updated `cmd_loopback()` to drain **all** queued RX slots (`while (ethmac_sram_writer_ev_pending_read())`) when `nrxslots=2`.
+
+### 3. Verified Ethernet Hardware Results
+
+| Test Stage | Command / Endpoint | Observed Result |
+| :--- | :--- | :--- |
+| **MDIO & PHY Link** | `phy` | TI DP83848 @ addr `1` (`0x2000:0x5c90`), `BMSR=0x786d`, `PHYSTS=0x0915` (`100M FULL`, `Descrambler=LOCKED`), `RBR=0x0021` (`RMII_MODE=ENABLED`), `RECR=0` |
+| **FIC_0 TX SRAM Bus** | `diag` | `ETHMAC TX SRAM (@ 0x30101000): 32-bit=PASS \| 8-bit=PASS (read 0x44332211)` |
+| **Layer-2 LAN Sniff** | `sniff 5` | Decoded live ARP Who-Has & IPv4/UDP broadcast frames cleanly |
+| **Board-Side ICMP Ping** | `ping 192.168.20.100` | ARP resolved `90:09:d0:62:da:3b`; `4/4` replies in **`0.16–0.24 ms`** |
+| **DHCPv4 Client** | `dhcp` | Acquired `192.168.20.51`, mask `255.255.255.128`, gateway `192.168.20.1` (`18000 s` lease) |
+| **TCP / HTTP Server** | `http 8080` | Answered ARP for gateway (`192.168.20.1`) & browser (`192.168.20.40`); served live `GET /` and `/favicon.ico` |
+
+---
+
 ## Updating Git
 
 ```bash
 cd ~/git/m2s_litex_sdk
 git status
-git add readme.md docs/architecture_and_implementation.md mpfs-terminal.py \
-        litex_sf2/platforms/m2s_creative.py targets/future_m2s_creative.py examples/xip_demo/
-git commit -m "Add 1x/4x Quad-SPI XIP support, SF2SDRTristate fix, xip_demo, and architecture docs"
+git add README.md docs/architecture_and_implementation.md mpfs-terminal.py \
+        litex_sf2/platforms/m2s_creative.py targets/future_m2s_creative.py \
+        targets/future_m2s_creative_ddr2_eth.py examples/xip_demo/ examples/eth_cli_demo/
+git commit -m "Add LiteEth RMII Ethernet support, LSRAM synthesis fix, eth_cli_demo, and docs"
 ```
 
 ---
@@ -227,6 +358,8 @@ git commit -m "Add 1x/4x Quad-SPI XIP support, SF2SDRTristate fix, xip_demo, and
 
 | Symptom | Root Cause | Resolution |
 | :--- | :--- | :--- |
+| **`RAM64x18 (55) exceeds limit (34)` with `--with-ethernet`** | Synplify packs `383x8` TX byte lanes into `RAM64x18` uSRAM instead of `RAM1K18` LSRAM | Keep `READ_FIRST` in `BaseSoC.get_fragment()` and `_build_with_lsram` (`syn_ramstyle="lsram"`) wrapper in `future_m2s_creative_ddr2_eth.py` |
+| **ETHMAC TX SRAM reads `0xFFFFFFFF` / `MO156` pruning** | `ntxslots=1` causes outer/inner `adr[9]` Wishbone decoder conflict | Use `nrxslots=2, ntxslots=2` so `ETHMAC_TX` aligns to `0x30101000` |
 | **`mem_read` returns `0xcccccccc` & `[ID: 00 00 00 00]` in 4x mode** | Generic `SDRTristate` emitted scalar `oe ? o : 4'bz`, driving `HOLD#` (`dq[3]`) and `MISO` (`dq[1]`) low during 1-bit commands | Register per-bit `SF2SDRTristate` in `self.toolchain.special_overrides[SDRTristate]` in `m2s_creative.py` and rebuild FPGA |
 | **`No valid Cortex-M3 XIP vector table` (`MSP=0x4808b508`)** | `xip_demo.bin` starts with Thumb code instead of `g_pfnVectors` | Anchor `*crt0.o(.text)` first inside `.text` in `examples/xip_demo/linker_xip.ld` |
 | **`Error: invalid image length 0x20008000` during auto-boot** | Normal `flashboot` expects an 8-byte `.fbi` header at `0x70020000`, sees XIP `MSP` (`0x20008000`) | Expected when a raw XIP image is in flash; type `xipboot` at `litex>` to execute directly |
@@ -234,8 +367,7 @@ git commit -m "Add 1x/4x Quad-SPI XIP support, SF2SDRTristate fix, xip_demo, and
 | **`multiple definition of __gtdf2` when linking XIP** | `-Wl,--whole-archive` pulled all `libcompiler_rt.a` objects | Link with `-Wl,--start-group -lcompiler_rt -lbase -lc -lgcc -Wl,--end-group` |
 | **`No rule to make target .../crt0.S`** | Stale `.d` dependency files after moving/renaming SDK path | Re-run `pip install -e . --no-build-isolation --no-deps` and clean stale `.d`/`.o` files |
 
-
-
+---
 
 # SmartFusion2 (M2S025) Cortex-M3 & LiteX SoC — Architecture & MDDR Bring-Up Guide
 
@@ -268,11 +400,11 @@ Unlike soft-CPU LiteX targets (e.g., VexRiscv), the SmartFusion2 SoC pairs the h
 |                       |  +-------+-------+        +-------+-------+
 | - LiteX UART CSRs     |          |                        | 16-bit DDR2-400
 | - Timer0 CSRs         |   CONFIG1_DONE (bit 0)            v
-| - LiteSPI Quad XIP    |   CONFIG2_DONE (bit 1)    +---------------+
-|   (0x70000000, 8 MiB) |          |                | External DDR2 |
-+-----------------------+          v                |    64 MiB     |
-                           +---------------+        |  0xA0000000 - |
-                           |  CoreResetP   |------->|  0xA3FFFFFF   |
+| - LiteEth RMII MAC    |   CONFIG2_DONE (bit 1)    +---------------+
+|   (0x30100000, 8 KiB) |          |                | External DDR2 |
+| - LiteSPI Quad XIP    |          v                |    64 MiB     |
+|   (0x70000000, 8 MiB) |  +---------------+        |  0xA0000000 - |
++-----------------------+  |  CoreResetP   |------->|  0xA3FFFFFF   |
                            |               |        +---------------+
                            +---------------+
                                    |
@@ -285,13 +417,14 @@ Unlike soft-CPU LiteX targets (e.g., VexRiscv), the SmartFusion2 SoC pairs the h
 | ----- | ----- | ----- | ----- | ----- |
 | **`rom`** | `0x00000000` – `0x0003FFFF` | 256 KiB | MSS eNVM (Remapped) | LiteX BIOS execution (`.text`, `.rodata`) |
 | **eNVM Prog** | `0x60000000` – `0x6003FFFF` | 256 KiB | MSS eNVM (Physical) | OpenOCD flash programming target |
-| **`main_ram`** | `0x20000000` – `0x20007FFF` | 32 KiB | MSS eSRAM Bank 0 | `serialboot` payload execution (`mddr_cli_demo`) |
+| **`main_ram`** | `0x20000000` – `0x20007FFF` | 32 KiB | MSS eSRAM Bank 0 | `serialboot` payload execution (`mddr_cli_demo` / `eth_cli_demo`) |
 | **`sram`** | `0x20008000` – `0x2000FFFF` | 32 KiB | MSS eSRAM Bank 1 | BIOS `.data`/`.bss` & Cortex-M3 MSP stack (`0x20010000`) |
+| **`ethmac`** | `0x30100000` – `0x30101FFF` | 8 KiB | Fabric `RAM1K18` (LSRAM) | LiteEth RX (`0x30100000`) & TX (`0x30101000`) packet slots |
 | **`FIC_2` APB** | `0x40020000` – `0x4002FFFF` | 64 KiB | `CoreConfigP` Bridge | MDDR / FDDR / SERDES / `CoreConfigP` configuration |
 | **MSS SYSREG** | `0x40038000` – `0x40038FFF` | 4 KiB | Hardened MSS SYSREG | Clock/reset & eNVM protection registers |
 | **`spiflash`** | `0x70000000` – `0x707FFFFF` | 8 MiB | SST26VF064B (QSPI) | Quad-mode SPI Flash Execute-in-Place (XIP) via `FIC_0` |
 | **`ddr2`** | `0xA0000000` – `0xA3FFFFFF` | 64 MiB | External x16 DDR2 | Bulk external memory (`Linker: False` during boot) |
-| **LiteX CSRs** | `0xF0000000`+ (via `FIC_0`) | — | FPGA Wishbone CSRs | UART, Timer, LiteSPI control/status registers |
+| **LiteX CSRs** | `0x30000000`+ (via `FIC_0`) | 64 KiB | FPGA Wishbone CSRs | UART, Timer, LiteSPI, LiteEth control/status registers |
 
 ## 2. Verified `FIC_2` (`CoreConfigP` & MDDR) Register Map
 
@@ -383,6 +516,10 @@ All accesses **must be 32-bit aligned word accesses (`ldr`/`str`)**. Byte-wide a
 * **`sys_config_mddr_define.h`:** Libero-exported DDR2-400 (16-bit, 64 MiB) register values for the Creative Board.
 * **`linker.ld` & `Makefile`:** Links code into `main_ram` (`0x20000000`), places stack at `_fstack` (`0x20010000`), and passes `-DNO_MDDR_INIT`.
 
+#### 4. `targets/future_m2s_creative_ddr2_eth.py` & `examples/eth_cli_demo/` *(LiteEth RMII Integration)*
+* **`targets/future_m2s_creative_ddr2_eth.py`:** Full SoC target integrating `LiteEthPHYRMII` (`CLKINT` on `N14`, `refclk_cd=None`), `SDRInput`/`SDROutput` lowering, `READ_FIRST` memory conversion in `get_fragment()`, and `_build_with_lsram` (`syn_ramstyle="lsram"`) post-processing for `RAM1K18` inference.
+* **`examples/eth_cli_demo/`:** Standalone `serialboot` Ethernet verification suite (`diag`, `loopback`, `phy`, `phyreset`, `ip`, `arp`, `ping`, `dhcp`, `udpsend`, `rawtx`, `sniff`, `http`) plus `verify_udp.py`.
+
 ### 4.2 External LiteX Repository File (Outside `m2s_litex_sdk`)
 
 > **Important:** Because this file resides in your global/environment LiteX installation (`/opt/litex/litex/...`), keep a backup patch (`git diff` inside `/opt/litex/litex`) if you update LiteX in the future.
@@ -409,7 +546,7 @@ All accesses **must be 32-bit aligned word accesses (`ldr`/`str`)**. Byte-wide a
 
 ## 5. MDDR Gateware & Software Build Architecture
 
-Enabling `--with-mddr` in `targets/future_m2s_creative_ddr2.py` triggers both hardware (Libero SmartDesign + FPGA fabric) and software (`libmddr` + LiteX BIOS) build steps:
+Enabling `--with-mddr` in `targets/future_m2s_creative_ddr2.py` (or `targets/future_m2s_creative_ddr2_eth.py`) triggers both hardware (Libero SmartDesign + FPGA fabric) and software (`libmddr` + LiteX BIOS) build steps:
 
 ### 5.1 What `--with-mddr` Generates Under the Hood
 
