@@ -179,10 +179,17 @@ static int con_getc(void) {
     return c;
 }
 
-/* Read a command line with backspace editing and Ctrl+C abort support. */
+static void net_service_once(int verbose);
+
+/* Read a command line with backspace editing and Ctrl+C abort support.
+ * Polls LiteEth RX while idle so background LAN traffic never overflows the
+ * 2-slot RX FIFO between commands. */
 static int con_readline(char *buf, int maxlen) {
     int pos = 0;
     while (1) {
+        while (!con_kbhit()) {
+            net_service_once(0);
+        }
         int c = con_getc();
         if (c == '\r' || c == '\n') {
             printf("\n");
@@ -331,6 +338,29 @@ static void mac_hw_init(void) {
 #ifdef CSR_ETHMAC_SRAM_READER_EV_PENDING_ADDR
     ethmac_sram_reader_ev_pending_write(1);
 #endif
+}
+
+/* Flush stale broadcast/multicast frames out of the 2-slot RX FIFO. */
+static void eth_rx_drain(void) {
+    for (int i = 0; i < (ETHMAC_RX_SLOTS * 2); i++) {
+        if (!ethmac_sram_writer_ev_pending_read()) break;
+        ethmac_sram_writer_ev_pending_write(1);
+    }
+}
+
+static void read_mac_counters(uint32_t *ovf, uint32_t *crc, uint32_t *pre) {
+    *ovf = ethmac_sram_writer_errors_read();
+    *crc = ethmac_rx_datapath_crc_errors_read();
+    *pre = ethmac_rx_datapath_preamble_errors_read();
+}
+
+static void print_mac_counters_delta(uint32_t ovf0, uint32_t crc0, uint32_t pre0) {
+    uint32_t ovf1, crc1, pre1;
+    read_mac_counters(&ovf1, &crc1, &pre1);
+    printf("  [MAC] rx_ovf=%lu (+%lu) | crc_err=%lu (+%lu) | pre_err=%lu (+%lu)\n",
+           (unsigned long)ovf1, (unsigned long)(ovf1 - ovf0),
+           (unsigned long)crc1, (unsigned long)(crc1 - crc0),
+           (unsigned long)pre1, (unsigned long)(pre1 - pre0));
 }
 
 /* Transmit g_tx_buf.b[0..len-1] via 32-bit aligned word writes to TX Slot 0.
@@ -931,6 +961,7 @@ static int resolve_next_hop_mac(uint32_t dst_ip, uint8_t *out_mac, uint32_t time
     static const uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
     static const uint8_t zero[6]  = {0, 0, 0, 0, 0, 0};
 
+    eth_rx_drain();
     uint32_t start = now_ms();
     uint32_t last_send = start - 500UL;
     while ((now_ms() - start) < timeout_ms) {
@@ -960,6 +991,20 @@ static int find_dp83848_phy(void) {
     }
 #endif
     return -1;
+}
+
+/* Configure DP83848 RBR (0x17) for RMII Rev 1.2 + maximum 14-bit RX elasticity
+ * buffer tolerance (ELAST_BUF[1:0] = 00 -> 0x0020; power-on default 0x0021 is
+ * only 2-bit tolerance) and clear any latched RX_OVF_STS / RX_UNF_STS bits. */
+static void phy_configure_rmii(void) {
+#ifdef CSR_ETHPHY_MDIO_W_ADDR
+    int addr = find_dp83848_phy();
+    if (addr < 0) return;
+    uint16_t rbr = mdio_read(addr, 23);
+    uint16_t target = (uint16_t)((rbr & ~0x001FU) | 0x0020U);
+    mdio_write(addr, 23, target);
+    (void)mdio_read(addr, 23); /* Clear latched overflow/underflow status bits */
+#endif
 }
 
 static void cmd_phy(void) {
@@ -1015,6 +1060,7 @@ static void cmd_phy_reset(void) {
     mdio_write(addr, 0, 0x8000);
     uint32_t t0 = now_ms();
     while ((mdio_read(addr, 0) & 0x8000) && (now_ms() - t0) < 500UL) {}
+    phy_configure_rmii();        /* Restore RMII Rev 1.2 + max 14-bit elasticity buffer */
     mdio_write(addr, 0, 0x1200); /* Enable & restart Auto-Negotiation */
     printf("Waiting up to 3.5 s for RJ45 link...\n");
     t0 = now_ms();
@@ -1186,6 +1232,9 @@ static void cmd_ping(int argc, char **argv) {
     print_ip(target_ip);
     printf(" with 32 bytes of ICMP payload (press 'q' to stop):\n");
 
+    uint32_t ovf0, crc0, pre0;
+    read_mac_counters(&ovf0, &crc0, &pre0);
+
     uint16_t pid = 0x5346U;
     int sent = 0, rcvd = 0;
     for (int seq = 1; seq <= count; seq++) {
@@ -1211,6 +1260,8 @@ static void cmd_ping(int argc, char **argv) {
         g_wait.icmp_seq     = (uint16_t)seq;
         g_wait.got_icmp     = 0;
 
+        /* Flush stale LAN broadcasts so both RX slots are free for the reply */
+        eth_rx_drain();
         uint32_t t0_us = now_us();
         uint32_t t0_ms = now_ms();
         sent++;
@@ -1244,6 +1295,7 @@ static void cmd_ping(int argc, char **argv) {
     printf("--- ");
     print_ip(target_ip);
     printf(" ping statistics: %d transmitted, %d received ---\n", sent, rcvd);
+    print_mac_counters_delta(ovf0, crc0, pre0);
 }
 
 /* Command: arp [target_ip] ------------------------------------------------- */
@@ -1382,7 +1434,11 @@ static void cmd_dhcp(void) {
     uint8_t mtype = 0;
 
     printf("DHCP: Broadcasting DISCOVER (xid=0x%08lx)...\n", (unsigned long)xid);
+    uint32_t ovf0, crc0, pre0;
+    read_mac_counters(&ovf0, &crc0, &pre0);
+
     for (int attempt = 1; attempt <= 3 && offered_ip == 0; attempt++) {
+        eth_rx_drain();
         send_dhcp_msg(1U, xid, 0, 0);
         uint32_t t0 = now_ms();
         while ((now_ms() - t0) < 2000UL) {
@@ -1405,6 +1461,7 @@ static void cmd_dhcp(void) {
 
     if (offered_ip == 0) {
         printf("DHCP TIMEOUT: No DHCPOFFER received (ensure board is plugged into a router/DHCP server).\n");
+        print_mac_counters_delta(ovf0, crc0, pre0);
         return;
     }
 
@@ -1414,6 +1471,8 @@ static void cmd_dhcp(void) {
     print_ip(srv_id);
     printf(" -> sending REQUEST...\n");
 
+    /* Flush any multicast frames buffered during the OFFER printf above */
+    eth_rx_drain();
     send_dhcp_msg(3U, xid, offered_ip, srv_id);
     uint32_t t0 = now_ms();
     int acked = 0;
@@ -1432,6 +1491,7 @@ static void cmd_dhcp(void) {
 
     if (!acked) {
         printf("DHCP: Timed out waiting for DHCPACK.\n");
+        print_mac_counters_delta(ovf0, crc0, pre0);
         return;
     }
 
@@ -1448,6 +1508,7 @@ static void cmd_dhcp(void) {
     printf("  Subnet Mask: "); print_ip(g_netmask); printf("\n");
     printf("  Gateway    : "); print_ip(g_gateway); printf("\n");
     printf("  DHCP Server: "); print_ip(srv_id);    printf(" (lease=%lu s)\n", (unsigned long)lease);
+    print_mac_counters_delta(ovf0, crc0, pre0);
 }
 
 /* Command: udpsend <ip> <port> <msg> [count] ------------------------------- */
@@ -1595,6 +1656,7 @@ static void cmd_http(int argc, char **argv) {
     print_ip(g_ip);
     printf("\n  - UDP Echo Server    : port %d (verify_udp.py compatible)\n", UDP_ECHO_PORT);
     printf("Press 'q' to return to CLI prompt...\n");
+    eth_rx_drain();
 
     while (1) {
         net_service_once(1);
@@ -1665,6 +1727,7 @@ int main(void) {
 
     systick_init();
     mac_hw_init();
+    phy_configure_rmii();
 
     printf("\n================================================================\n");
     printf(" SmartFusion2 M2S025 LiteEth + DP83848 Board-Side Test Suite\n");

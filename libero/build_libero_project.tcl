@@ -1,6 +1,6 @@
 # ==============================================================================
 # File    : libero/build_libero_project.tcl
-# Version : 1.00
+# Version : 1.01
 # Purpose : Modular Libero SoC 2025.2 batch Tcl flow for SmartFusion2 + LiteX.
 #
 # Usage from shell (or invoked automatically by `targets/future_m2s_creative.py`):
@@ -9,9 +9,9 @@
 #
 # Supported <mode> values:
 #   - CREATE          : Create Libero project, generate sf2_clk_rst + m3_sys_MSS,
-#                       import LiteX Verilog & PDC constraints, and derive SDC clocks.
+#                       import LiteX Verilog, PDC, derived SDC & optional eth_rmii.sdc.
 #   - SYNTHESIZE      : Run Synplify Pro synthesis.
-#   - PLACE_AND_ROUTE : Run synthesis and layout Place-and-Route.
+#   - PLACE_AND_ROUTE : Run synthesis and timing-driven layout Place-and-Route.
 #   - VERIFY_TIMING   : Run synthesis, P&R, and static timing verification.
 #   - BITFILE         : Build `.ppd` bitstream (Fabric + eNVM, or Fabric-only if NONE).
 #   - UPDATE_ENVM     : Refresh ONLY the eNVM client inside an existing routed project,
@@ -94,11 +94,16 @@ proc set_tool_constraints {tool module_root module_short file_list} {
     }
 }
 
-# Configure optional parameters on a Libero tool stage and execute `run_tool`.
+# Configure optional parameters (single string or Tcl list of `KEY:VALUE` entries)
+# on a Libero tool stage and execute `run_tool`.
 proc run_stage {tool_name {params ""}} {
     puts "INFO: === Running Libero Stage: $tool_name ==="
-    if {$params ne ""} {
-        if {[catch { configure_tool -name $tool_name -params $params } cfg_err]} {
+    if {[llength $params] > 0} {
+        set cfg_cmd [list configure_tool -name $tool_name]
+        foreach p $params {
+            lappend cfg_cmd -params $p
+        }
+        if {[catch { eval $cfg_cmd } cfg_err]} {
             puts "WARNING: configure_tool($tool_name) note: $cfg_err"
         }
     }
@@ -220,6 +225,45 @@ proc create_litex_project {} {
         lappend sdc_files [file normalize $s]
     }
 
+   
+    # 4D-bis. Import optional Ethernet RMII SDC (`eth_rmii.sdc`) emitted into `$GATEWARE_DIR`
+    # by `targets/future_m2s_creative_ddr2_eth.py` when `--with-ethernet` is enabled.
+    # Must be appended AFTER `*derived_constraints.sdc` so derived clocks such as
+    # `sf2_clk_rst/CCC_0/FAB_CCC_0_0/GL0` already exist for `set_clock_groups`.
+    # 4D-bis. Import eth_rmii.sdc ONLY if the current build's IO PDC actually has Ethernet pins
+    set has_eth_port 0
+    foreach pdcfile $imported_pdcs {
+        set fh [open $pdcfile r]
+        set pdc_txt [read $fh]
+        close $fh
+        if {[string first "eth_clocks_ref_clk" $pdc_txt] >= 0} {
+            set has_eth_port 1
+            break
+        }
+    }
+
+    set eth_sdc [file join $GATEWARE_DIR "eth_rmii.sdc"]
+    if {$has_eth_port && [file exists $eth_sdc] && [file size $eth_sdc] > 0} {
+        puts "INFO: Importing Ethernet RMII timing constraints: $eth_sdc"
+        import_files -sdc $eth_sdc
+        set eth_sdc_tail [file tail $eth_sdc]
+        set eth_sdc_found 0
+        foreach cand [list \
+            [file join $LIBERO_PRJ "constraint" $eth_sdc_tail] \
+            [file join $LIBERO_PRJ "constraint" "user" $eth_sdc_tail] \
+        ] {
+            if {[file exists $cand]} {
+                lappend sdc_files [file normalize $cand]
+                set eth_sdc_found 1
+                break
+            }
+        }
+        if {!$eth_sdc_found} {
+            puts "WARNING: Imported $eth_sdc_tail, but could not locate it under $LIBERO_PRJ/constraint/"
+        }
+    }
+
+
     catch { run_tool -name {CONSTRAINT_MANAGEMENT} }
 
     # 4E. Bind SDC timing constraints to Synthesis/Timing and SDC+PDC to Place-and-Route
@@ -248,6 +292,11 @@ if {[file exists $PRJX_FILE] && $CLEAN_FLAG ne "CLEAN"} {
 # ------------------------------------------------------------------------------
 # Section 6: Execute Requested Flow Stage (`RUN_MODE`)
 # ------------------------------------------------------------------------------
+# Enable Timing-Driven Place-and-Route (TDPR), automatic min-delay/hold repair,
+# and I/O register combining so RMII SDRInput/SDROutput flip-flops pack into
+# I/O tile registers (minimizing Tco/pad skew across L11, L12, T6, M13, L14, L13).
+set PNR_PARAMS [list "TDPR:true" "REPAIR_MIN_DELAY:true" "IOREG_COMBINING:true"]
+
 switch -- $RUN_MODE {
     "CREATE" {
         save_project
@@ -258,19 +307,19 @@ switch -- $RUN_MODE {
     }
     "PLACE_AND_ROUTE" {
         run_stage "SYNTHESIZE"
-        run_stage "PLACEROUTE"
+        run_stage "PLACEROUTE" $PNR_PARAMS
         save_project
     }
     "VERIFY_TIMING" {
         run_stage "SYNTHESIZE"
-        run_stage "PLACEROUTE"
+        run_stage "PLACEROUTE" $PNR_PARAMS
         run_stage "VERIFYTIMING"
         save_project
     }
     "BITFILE" {
         refresh_mss_with_envm
         run_stage "SYNTHESIZE"
-        run_stage "PLACEROUTE"
+        run_stage "PLACEROUTE" $PNR_PARAMS
         run_stage "VERIFYTIMING"
         generate_programming_artifacts
         save_project
@@ -291,7 +340,7 @@ switch -- $RUN_MODE {
     "ALL" {
         refresh_mss_with_envm
         run_stage "SYNTHESIZE"
-        run_stage "PLACEROUTE"
+        run_stage "PLACEROUTE" $PNR_PARAMS
         run_stage "VERIFYTIMING"
         generate_programming_artifacts
         run_stage "PROGRAMDEVICE" {prog_action:PROGRAM}
